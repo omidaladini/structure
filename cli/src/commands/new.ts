@@ -1,0 +1,255 @@
+import { mkdir, writeFile, access } from 'fs/promises';
+import { join } from 'path';
+import { loadConfig } from '../config.js';
+
+export async function newApp(name: string): Promise<void> {
+  const config = loadConfig();
+  const appDir = join(config.apps_dir, name);
+
+  // Check if app already exists
+  try {
+    await access(appDir);
+    console.error(`Error: app '${name}' already exists at ${appDir}`);
+    process.exit(1);
+  } catch {
+    // App doesn't exist, good
+  }
+
+  // Create directories
+  await mkdir(join(appDir, 'src'), { recursive: true });
+  await mkdir(join(appDir, 'db'), { recursive: true });
+
+  // Create .structure config
+  const structureConfig = {
+    libs: {}
+  };
+  await writeFile(
+    join(appDir, '.structure'),
+    JSON.stringify(structureConfig, null, 2) + '\n'
+  );
+
+  // Create package.json
+  const packageJson = {
+    name: `@structure/${name}`,
+    version: '0.0.1',
+    private: true,
+    type: 'module',
+    scripts: {
+      dev: 'tsx src/index.ts',
+      build: 'tsc'
+    },
+    devDependencies: {
+      '@types/node': '^22.0.0',
+      tsx: '^4.19.0',
+      typescript: '^5.6.0'
+    }
+  };
+  await writeFile(
+    join(appDir, 'package.json'),
+    JSON.stringify(packageJson, null, 2) + '\n'
+  );
+
+  // Create tsconfig.json
+  const tsConfig = {
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'ESNext',
+      moduleResolution: 'bundler',
+      strict: true,
+      esModuleInterop: true,
+      skipLibCheck: true,
+      outDir: 'dist',
+      rootDir: 'src'
+    },
+    include: ['src']
+  };
+  await writeFile(
+    join(appDir, 'tsconfig.json'),
+    JSON.stringify(tsConfig, null, 2) + '\n'
+  );
+
+  // Create src/index.ts
+  await writeFile(
+    join(appDir, 'src', 'index.ts'),
+    `console.log('Hello from ${name}');\n`
+  );
+
+  // Create setup.sh
+  await writeFile(
+    join(appDir, 'setup.sh'),
+    `#!/bin/bash
+# Setup script - runs on every container start
+# Add dependencies here (they won't persist otherwise)
+
+# System packages (use sudo)
+# sudo apk add --no-cache git curl
+
+# Node dependencies
+pnpm install --filter .
+`
+  );
+
+  // Create run.sh
+  await writeFile(
+    join(appDir, 'run.sh'),
+    `#!/bin/bash
+# Run script - starts the app
+# Executed by: ./structure run ${name}
+
+./setup.sh
+pnpm dev
+`
+  );
+
+  // Create .gitignore
+  await writeFile(
+    join(appDir, '.gitignore'),
+    `# PostgreSQL data (persisted locally)
+db/
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+`
+  );
+
+  // Create CLAUDE.md
+  await writeFile(
+    join(appDir, 'CLAUDE.md'),
+    `# ${name}
+
+## Environment
+
+You are running inside a Docker container with limited access:
+- This app directory: read-write
+- Libraries in .structure: read-only (unless marked "write")
+- Everything else: not accessible
+
+## Web Server
+
+Port 3000 in the container is mapped to a host port. Check the \`HOST_PORT\` environment variable:
+\`\`\`sh
+echo $HOST_PORT
+\`\`\`
+
+When you start a web server on port 3000, tell the user to open:
+\`\`\`
+http://localhost:$HOST_PORT
+\`\`\`
+
+## Installing Packages
+
+You have full installation capabilities:
+
+**npm packages:**
+\`\`\`sh
+pnpm add <package>        # Install and add to package.json (persists)
+\`\`\`
+
+**System tools (Alpine Linux):**
+\`\`\`sh
+sudo apk add --no-cache git curl ffmpeg   # Install now (works immediately)
+\`\`\`
+
+## Important: Container is Ephemeral
+
+System packages installed with \`apk\` are lost when the container stops.
+
+**To make system packages persist**, add them to \`setup.sh\`:
+\`\`\`sh
+#!/bin/bash
+sudo apk add --no-cache git curl ffmpeg
+pnpm install --filter .
+\`\`\`
+
+This script runs automatically when run.sh is called. So the workflow is:
+1. Install what you need now with \`sudo apk add\`
+2. Add the same command to \`setup.sh\` so it's there next time
+
+## Scripts
+
+- \`setup.sh\` - Installs dependencies (system packages + npm). Called by run.sh.
+- \`run.sh\` - Starts the app. Runs setup.sh first, then starts the dev server.
+
+From the host, use \`./structure run ${name}\` to execute run.sh.
+
+## Internet Access
+
+You have full network access. Use it to:
+- Fetch assets: \`curl -O https://example.com/sprite.png\`
+- Download from free game asset sites: opengameart.org, kenney.nl, itch.io
+- Use any public API
+- Install packages from npm/pypi/etc.
+
+## Headless Browser Testing
+
+Chromium is pre-installed. Use Puppeteer to test your web apps:
+
+\`\`\`sh
+pnpm add puppeteer
+\`\`\`
+
+\`\`\`typescript
+import puppeteer from 'puppeteer';
+
+const browser = await puppeteer.launch({
+  executablePath: '/usr/bin/chromium-browser',
+  args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu']
+});
+const page = await browser.newPage();
+await page.goto('http://localhost:3000');
+
+// Check for console errors
+page.on('console', msg => console.log('Browser:', msg.text()));
+page.on('pageerror', err => console.error('Page error:', err.message));
+
+// Take screenshot
+await page.screenshot({ path: 'screenshot.png' });
+
+// Interact with the page
+await page.keyboard.press('ArrowRight');
+await page.mouse.click(400, 300);
+
+await browser.close();
+\`\`\`
+
+**Always test your web apps before saying you're done!**
+
+## PostgreSQL Database
+
+PostgreSQL is running and ready. **No databases exist by default** - create what you need:
+
+\`\`\`sh
+# Create a database
+createdb myapp
+
+# Connect to it
+psql myapp
+
+# Create tables
+psql myapp -c "CREATE TABLE users (id serial PRIMARY KEY, name text)"
+\`\`\`
+
+**Connection string format:** \`postgresql://dev@localhost/YOUR_DB_NAME\`
+
+**Data persists** in the \`db/\` folder (gitignored). Your databases survive container restarts.
+
+## Available Libraries
+
+Check \`.structure\` file for configured library access.
+`
+  );
+
+  console.log(`Created app: ${appDir}`);
+  console.log(`  - .structure (permissions config)`);
+  console.log(`  - .gitignore`);
+  console.log(`  - package.json`);
+  console.log(`  - tsconfig.json`);
+  console.log(`  - src/index.ts`);
+  console.log(`  - setup.sh (install dependencies)`);
+  console.log(`  - run.sh (start the app)`);
+  console.log(`  - db/ (PostgreSQL data, gitignored)`);
+  console.log(`  - CLAUDE.md (context for Claude)`);
+}

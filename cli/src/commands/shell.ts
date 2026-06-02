@@ -1,0 +1,38 @@
+import { access } from 'fs/promises';
+import { join } from 'path';
+import { loadConfig } from '../config.js';
+import {
+  findDocker,
+  getPortForApp,
+  readStructureConfig,
+  collectLibs,
+  generateWorkspaceFiles,
+  buildDockerArgs,
+  printMountInfo,
+  runDocker,
+  ensureDbDir,
+} from '../docker.js';
+
+export async function shellApp(name: string): Promise<void> {
+  const config = loadConfig();
+  const appDir = join(config.apps_dir, name);
+
+  try {
+    await access(appDir);
+  } catch {
+    console.error(`Error: app '${name}' not found at ${appDir}`);
+    process.exit(1);
+  }
+
+  const appConfig = await readStructureConfig(appDir);
+  const libs = await collectLibs(appConfig, config.libs_dir);
+  const workspaceFiles = await generateWorkspaceFiles(name, libs);
+  await ensureDbDir(appDir);
+  const hostPort = getPortForApp(name);
+  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, config.docker_image);
+
+  printMountInfo(name, libs, hostPort, true);
+
+  const dockerPath = await findDocker();
+  runDocker(dockerPath, dockerArgs);
+}
