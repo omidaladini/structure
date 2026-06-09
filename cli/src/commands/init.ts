@@ -82,6 +82,16 @@ ngrok:
     );
   }
 
+  // Create Claude settings with bypassPermissions (covers subagents too)
+  const claudeSettingsPath = join(STRUCTURE_HOME, 'claude', 'settings.json');
+  try {
+    await access(claudeSettingsPath);
+  } catch {
+    await writeFile(claudeSettingsPath, JSON.stringify({
+      permissions: { defaultMode: 'bypassPermissions' }
+    }, null, 2));
+  }
+
   // Create empty .claude.json if it doesn't exist
   const claudeJsonPath = join(STRUCTURE_HOME, 'claude.json');
   try {

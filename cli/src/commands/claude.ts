@@ -10,7 +10,7 @@ import {
   buildDockerArgs,
   printMountInfo,
   runDocker,
-  ensureDbDir,
+  ensureAppDirs,
 } from '../docker.js';
 
 export async function claudeApp(name: string, claudeArgs: string[] = []): Promise<void> {
@@ -27,7 +27,7 @@ export async function claudeApp(name: string, claudeArgs: string[] = []): Promis
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
   const workspaceFiles = await generateWorkspaceFiles(name, libs);
-  await ensureDbDir(appDir);
+  await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
   const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, config.docker_image);
 

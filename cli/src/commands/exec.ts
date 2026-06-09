@@ -9,7 +9,7 @@ import {
   generateWorkspaceFiles,
   buildDockerArgs,
   runDockerCapture,
-  ensureDbDir,
+  ensureAppDirs,
 } from '../docker.js';
 
 export async function execApp(name: string, command: string): Promise<void> {
@@ -26,7 +26,7 @@ export async function execApp(name: string, command: string): Promise<void> {
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
   const workspaceFiles = await generateWorkspaceFiles(name, libs);
-  await ensureDbDir(appDir);
+  await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
 
   // Build args without -it (non-interactive)

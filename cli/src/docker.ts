@@ -1,6 +1,6 @@
 import { readFile, writeFile, access, mkdir } from 'fs/promises';
 import { dirname, join } from 'path';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import { homedir, tmpdir } from 'os';
 import { STRUCTURE_HOME } from './config.js';
 
@@ -36,6 +36,18 @@ export async function findDocker(): Promise<string> {
     } catch {}
   }
   return 'docker';
+}
+
+export function checkDocker(dockerPath: string): void {
+  if (dockerPath === 'docker') {
+    try {
+      execSync('docker --version', { stdio: 'ignore' });
+    } catch {
+      console.error('Error: Docker not found.');
+      console.error('Install Docker Desktop: https://www.docker.com/products/docker-desktop/');
+      process.exit(1);
+    }
+  }
 }
 
 export function dockerEnv(dockerPath: string): NodeJS.ProcessEnv {
@@ -83,9 +95,9 @@ export async function collectLibs(appConfig: StructureConfig, libsDir: string): 
   return libs;
 }
 
-export async function ensureDbDir(appDir: string): Promise<void> {
-  const dbDir = join(appDir, 'db');
-  await mkdir(dbDir, { recursive: true });
+export async function ensureAppDirs(appDir: string): Promise<void> {
+  await mkdir(join(appDir, 'db'), { recursive: true });
+  await mkdir(join(appDir, '.claude'), { recursive: true });
 }
 
 export interface WorkspaceFiles {
@@ -140,9 +152,14 @@ export function buildDockerArgs(
     '-p', `${hostPort}:3000`,
     // Pass host port so Claude knows the URL
     '-e', `HOST_PORT=${hostPort}`,
-    // Mount structure's Claude config (created by ./structure setup)
-    '-v', `${STRUCTURE_HOME}/claude:/home/dev/.claude:rw`,
-    '-v', `${STRUCTURE_HOME}/claude.json:/home/dev/.claude.json:rw`
+    // Tell Claude Code it's in a sandbox (skips trust/confirmation prompts)
+    '-e', 'CLAUDE_CODE_SANDBOXED=1',
+    // Per-app Claude state (history, sessions, memory)
+    '-v', `${join(appDir, '.claude')}:/home/dev/.claude:rw`,
+    '-v', `${STRUCTURE_HOME}/claude.json:/home/dev/.claude.json:rw`,
+    // Shared credentials and settings staged for entrypoint to copy in
+    '-v', `${STRUCTURE_HOME}/claude/.credentials.json:/tmp/structure-credentials.json:ro`,
+    '-v', `${STRUCTURE_HOME}/claude/settings.json:/tmp/structure-settings.json:ro`
   );
 
   // Pass through API key if set (alternative to OAuth)
@@ -191,6 +208,18 @@ export function printMountInfo(appName: string, libs: MountedLib[], hostPort: nu
   if (readLibs.length > 0) console.log(`Libs (read-only): ${readLibs.join(', ')}`);
   if (writeLibs.length > 0) console.log(`Libs (read-write): ${writeLibs.join(', ')}`);
   console.log('---');
+}
+
+export function isContainerRunning(dockerPath: string, name: string): boolean {
+  try {
+    const result = execSync(
+      `"${dockerPath}" inspect -f '{{.State.Running}}' ${name} 2>/dev/null`,
+      { env: dockerEnv(dockerPath), encoding: 'utf-8' }
+    );
+    return result.trim() === 'true';
+  } catch {
+    return false;
+  }
 }
 
 export function runDocker(dockerPath: string, args: string[]): void {

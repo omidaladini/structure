@@ -107,6 +107,9 @@ pnpm dev
     `# PostgreSQL data (persisted locally)
 db/
 
+# Claude state (history, sessions, memory)
+.claude/
+
 # Dependencies
 node_modules/
 

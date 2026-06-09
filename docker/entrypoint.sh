@@ -5,6 +5,10 @@ set -e
 [ -f /tmp/structure-workspace.yaml ] && cp /tmp/structure-workspace.yaml /app/pnpm-workspace.yaml
 [ -f /tmp/structure-package.json ] && cp /tmp/structure-package.json /app/package.json
 
+# Copy shared Claude credentials and settings into per-app .claude/
+[ -f /tmp/structure-credentials.json ] && cp /tmp/structure-credentials.json /home/dev/.claude/.credentials.json
+[ -f /tmp/structure-settings.json ] && cp /tmp/structure-settings.json /home/dev/.claude/settings.json
+
 # Initialize PostgreSQL if data directory is empty
 if [ -z "$(ls -A /var/lib/postgresql/data 2>/dev/null)" ]; then
   echo "Initializing PostgreSQL..."
