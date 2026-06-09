@@ -10,8 +10,11 @@ import {
   buildDockerArgs,
   printMountInfo,
   runDocker,
-  ensureDbDir,
+  ensureAppDirs,
+  isContainerRunning,
+  dockerEnv,
 } from '../docker.js';
+import { spawn } from 'child_process';
 
 export async function shellApp(name: string): Promise<void> {
   const config = loadConfig();
@@ -24,15 +27,30 @@ export async function shellApp(name: string): Promise<void> {
     process.exit(1);
   }
 
+  const dockerPath = await findDocker();
+  const containerName = `structure-${name}`;
+
+  // If container is already running, exec into it
+  if (isContainerRunning(dockerPath, containerName)) {
+    console.log(`Attaching shell to running container: ${containerName}`);
+    console.log('---');
+    const docker = spawn(dockerPath, ['exec', '-it', containerName, '/bin/bash'], {
+      stdio: 'inherit',
+      env: dockerEnv(dockerPath),
+    });
+    docker.on('close', (code) => process.exit(code ?? 0));
+    return;
+  }
+
+  // Otherwise start a new container
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
   const workspaceFiles = await generateWorkspaceFiles(name, libs);
-  await ensureDbDir(appDir);
+  await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
   const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, config.docker_image);
 
   printMountInfo(name, libs, hostPort, true);
 
-  const dockerPath = await findDocker();
   runDocker(dockerPath, dockerArgs);
 }
