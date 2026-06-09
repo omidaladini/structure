@@ -1,31 +1,33 @@
 import { mkdir, access } from 'fs/promises';
 import { spawn } from 'child_process';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { STRUCTURE_HOME, loadConfig } from '../config.js';
-import { findDocker, dockerEnv } from '../docker.js';
+import { STRUCTURE_HOME } from '../config.js';
+import { findDocker, dockerEnv, checkDocker } from '../docker.js';
 
 export async function setup(): Promise<void> {
-  const config = loadConfig();
-  const claudeDir = join(STRUCTURE_HOME, 'claude');
+  const dockerPath = await findDocker();
+  checkDocker(dockerPath);
 
-  try {
-    await mkdir(claudeDir, { recursive: true });
-  } catch {
-    // Already exists
+  const claudeDir = join(STRUCTURE_HOME, 'claude');
+  await mkdir(claudeDir, { recursive: true });
+
+  // Read docker_image from config if available, otherwise default
+  let imageName = 'structure:latest';
+  const configPath = join(STRUCTURE_HOME, 'config.yaml');
+  if (existsSync(configPath)) {
+    const match = readFileSync(configPath, 'utf-8').match(/^docker_image:\s*(.+)$/m);
+    if (match) imageName = match[1].trim();
   }
 
-  console.log('Setting up Claude authentication for containers...\n');
-  console.log('This will:');
-  console.log('1. Start a container');
-  console.log('2. Run Claude login (opens browser)');
-  console.log('3. Save credentials to ~/.structure/claude/');
-  console.log('4. Future containers will use these credentials\n');
-  console.log('Starting container...\n');
-
-  const dockerPath = await findDocker();
-
-  // Also need .claude.json in home dir
   const claudeJson = join(STRUCTURE_HOME, 'claude.json');
+  if (!existsSync(claudeJson)) {
+    const { writeFile } = await import('fs/promises');
+    await writeFile(claudeJson, '{}');
+  }
+
+  console.log('Authenticating Claude for containers...');
+  console.log('This will open your browser to sign in.\n');
 
   const args = [
     'run',
@@ -35,17 +37,16 @@ export async function setup(): Promise<void> {
     '-v', `${claudeDir}:/home/dev/.claude:rw`,
     '-v', `${claudeJson}:/home/dev/.claude.json:rw`,
     '-w', '/app',
-    config.docker_image,
-    'claude', '--dangerously-skip-permissions',
+    imageName,
+    'claude', 'auth', 'login',
   ];
 
   const docker = spawn(dockerPath, args, { stdio: 'inherit', env: dockerEnv(dockerPath) });
 
   docker.on('close', async (code) => {
     if (code === 0) {
-      // Check if credentials were created
       try {
-        await access(join(claudeDir, 'credentials.json'));
+        await access(join(claudeDir, '.credentials.json'));
         console.log('\nSetup complete! Credentials saved to ~/.structure/claude/');
         console.log('You can now run: ./structure claude <app>');
       } catch {
