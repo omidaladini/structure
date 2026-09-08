@@ -39,7 +39,8 @@ export async function runApp(name: string): Promise<void> {
   const workspaceFiles = await generateWorkspaceFiles(name, libs);
   await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
-  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, config.docker_image);
+  const image = appConfig.image || config.docker_image;
+  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image);
 
   // Run the run.sh script
   dockerArgs.push('bash', 'run.sh');

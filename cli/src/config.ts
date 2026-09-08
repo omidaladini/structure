@@ -2,13 +2,24 @@ import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
 
-export const STRUCTURE_HOME = join(homedir(), '.structure');
+export const STRUCTURE_HOME = process.env.STRUCTURE_HOME || join(homedir(), '.structure');
+
+// Expand a leading ~ to the user's home directory. Node's fs and Docker do not
+// perform shell-style tilde expansion, so paths like "~/code/apps" must be
+// resolved here before they are handed to either.
+function expandTilde(p: string): string {
+  if (!p) return p;
+  if (p === '~') return homedir();
+  if (p.startsWith('~/')) return join(homedir(), p.slice(2));
+  return p;
+}
 
 export interface Config {
   apps_dir: string;
   libs_dir: string;
   docker_image: string;
   ngrok_domain?: string;
+  remote_control: boolean;
 }
 
 export interface Secrets {
@@ -16,6 +27,13 @@ export interface Secrets {
     authtoken: string;
     password: string;
   };
+}
+
+// Coerce bare `true`/`false` to booleans; leave everything else as a string.
+function coerceScalar(value: string): unknown {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
 }
 
 function parseYaml(content: string): Record<string, unknown> {
@@ -47,7 +65,7 @@ function parseYaml(content: string): Record<string, unknown> {
     if (match) {
       currentSection = null;
       const [, key, value] = match;
-      result[key] = value.trim();
+      result[key] = coerceScalar(value.trim());
     }
   }
 
@@ -66,10 +84,13 @@ export function loadConfig(): Config {
   const parsed = parseYaml(readFileSync(configPath, 'utf-8'));
 
   const config: Config = {
-    apps_dir: parsed.apps_dir as string,
-    libs_dir: parsed.libs_dir as string,
+    apps_dir: expandTilde(parsed.apps_dir as string),
+    libs_dir: expandTilde(parsed.libs_dir as string),
     docker_image: (parsed.docker_image as string) || 'structure:latest',
     ngrok_domain: parsed.ngrok_domain as string | undefined,
+    // Remote sessions are on by default; only an explicit `remote_control: false`
+    // (parsed to the boolean false) disables them.
+    remote_control: parsed.remote_control !== false,
   };
 
   if (!config.apps_dir || !config.libs_dir) {

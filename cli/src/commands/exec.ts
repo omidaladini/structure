@@ -32,7 +32,7 @@ export async function execApp(name: string, command: string): Promise<void> {
   // Build args without -it (non-interactive)
   const dockerArgs = buildDockerArgs(
     name, appDir, libs, config.libs_dir,
-    workspaceFiles, hostPort, config.docker_image,
+    workspaceFiles, hostPort, appConfig.image || config.docker_image,
     false  // interactive = false
   );
 

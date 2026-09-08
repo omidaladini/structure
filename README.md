@@ -121,7 +121,14 @@ apps_dir: ~/.structure/apps       # Where apps are stored
 libs_dir: ~/.structure/libs       # Where shared libraries are stored
 docker_image: structure:latest    # Docker image name (default)
 ngrok_domain: app.example.com     # Optional — custom domain for expose
+remote_control: true              # Open a resumable remote session by default
 ```
+
+Every `structure claude <app>` starts a named remote session (default name
+`<app>-<timestamp>`) that you can continue from the Claude app. Override the name
+by passing Claude's own flag — `structure claude <app> --remote-control my-name` —
+or disable it for a single run with `structure claude <app> --no-remote`. Set
+`remote_control: false` in config to turn it off by default.
 
 ### Exposing apps with ngrok
 

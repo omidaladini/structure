@@ -17,7 +17,7 @@ if (!command) {
   ./structure new <app>        - Create new app
   ./structure lib <name>       - Create new library
   ./structure run <app>        - Run app (executes run.sh)
-  ./structure claude <app> [args] - Run Claude in sandboxed container
+  ./structure claude <app> [args] - Run Claude in sandboxed container (remote session on by default; --no-remote to disable)
   ./structure shell <app>      - Open shell in sandboxed container
   ./structure exec <app> <cmd> - Execute command in container
   ./structure expose <app>     - Expose app via ngrok

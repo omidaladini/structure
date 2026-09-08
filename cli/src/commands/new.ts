@@ -82,7 +82,8 @@ export async function newApp(name: string): Promise<void> {
 # Add dependencies here (they won't persist otherwise)
 
 # System packages (use sudo)
-# sudo apk add --no-cache git curl
+# Alpine: sudo apk add --no-cache git curl
+# Debian: sudo apt-get update && sudo apt-get install -y git curl
 
 # Node dependencies
 pnpm install --filter .
@@ -151,24 +152,35 @@ You have full installation capabilities:
 pnpm add <package>        # Install and add to package.json (persists)
 \`\`\`
 
-**System tools (Alpine Linux):**
+**System tools:**
 \`\`\`sh
-sudo apk add --no-cache git curl ffmpeg   # Install now (works immediately)
+# Alpine
+sudo apk add --no-cache git curl ffmpeg
+
+# Debian
+sudo apt-get update && sudo apt-get install -y git curl ffmpeg
 \`\`\`
+
+Check which distro you're on with \`cat /etc/os-release\`.
 
 ## Important: Container is Ephemeral
 
-System packages installed with \`apk\` are lost when the container stops.
+System packages are lost when the container stops.
 
 **To make system packages persist**, add them to \`setup.sh\`:
 \`\`\`sh
 #!/bin/bash
-sudo apk add --no-cache git curl ffmpeg
+# Use apk (Alpine) or apt-get (Debian) depending on your container
+if command -v apk >/dev/null 2>&1; then
+  sudo apk add --no-cache git curl ffmpeg
+else
+  sudo apt-get update && sudo apt-get install -y git curl ffmpeg
+fi
 pnpm install --filter .
 \`\`\`
 
 This script runs automatically when run.sh is called. So the workflow is:
-1. Install what you need now with \`sudo apk add\`
+1. Install what you need now
 2. Add the same command to \`setup.sh\` so it's there next time
 
 ## Scripts
@@ -185,6 +197,60 @@ You have full network access. Use it to:
 - Download from free game asset sites: opengameart.org, kenney.nl, itch.io
 - Use any public API
 - Install packages from npm/pypi/etc.
+
+## Public Access & Authentication (ngrok)
+
+From the host, \`./structure expose ${name}\` publishes this app on the internet
+via ngrok. You can control who is allowed in by creating a **\`traffic-policy.yml\`**
+in this app directory. If that file exists, \`expose\` uses it; otherwise it falls
+back to basic auth (user \`admin\`).
+
+**You (Claude, in the container) can write this file** — it lives in the app dir.
+But it only takes effect when the **host** runs \`./structure expose ${name}\` (that
+starts/restarts ngrok and re-reads the policy). ngrok runs on the host, outside
+this container, so you cannot apply it yourself — after editing, tell the user to
+re-run \`./structure expose ${name}\`.
+
+**Option 1 — Google Sign-In, restricted to specific accounts.**
+Uses ngrok's managed Google OAuth (nothing to register in Google Cloud). The
+\`oauth\` action only authenticates; a separate expression rule enforces the email
+whitelist (the \`oauth\` action has no \`allow_emails\` field — putting one there is
+an error). Write \`traffic-policy.yml\`:
+
+\`\`\`yaml
+on_http_request:
+  - actions:
+      - type: oauth
+        config:
+          provider: google
+  - expressions:
+      # 403 anyone whose authenticated email isn't in the allowed list.
+      # Single account: use  != 'you@gmail.com'  instead of the 'in [...]' form.
+      - "!(actions.ngrok.oauth.identity.email in ['a@gmail.com', 'b@gmail.com'])"
+    actions:
+      - type: custom-response
+        config:
+          status_code: 403
+          content: "Access denied. This app is restricted to authorized accounts."
+\`\`\`
+
+**Option 2 — simple basic auth (shared username + password).**
+The \`\${PASSWORD}\` placeholder is substituted by the host from its ngrok secrets
+at expose time — leave it literally as \`\${PASSWORD}\`, don't hardcode a password:
+
+\`\`\`yaml
+on_http_request:
+  - actions:
+      - type: basic-auth
+        config:
+          realm: Protected
+          credentials:
+            - admin:\${PASSWORD}
+\`\`\`
+
+Omitting \`traffic-policy.yml\` entirely gives you this basic-auth behavior by
+default. Emails/usernames in the policy are not secrets, but note the file is in
+the app dir, so it is committed with the app unless gitignored.
 
 ## Headless Browser Testing
 

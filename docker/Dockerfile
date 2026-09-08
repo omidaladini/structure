@@ -11,8 +11,11 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 ENV CHROME_BIN=/usr/bin/chromium-browser
 
-# Install sudo, bash, and Chromium for headless browser testing
-RUN apk add --no-cache sudo bash chromium chromium-chromedriver nss freetype harfbuzz ca-certificates ttf-freefont
+# Install sudo, bash, su-exec, shadow, and Chromium for headless browser testing.
+# su-exec lets the entrypoint (running as root) drop privileges to `dev` after
+# optionally remapping dev's UID/GID to the host user's on Linux.
+# shadow provides usermod/groupmod, used by the entrypoint to do that remap.
+RUN apk add --no-cache sudo bash su-exec shadow chromium chromium-chromedriver nss freetype harfbuzz ca-certificates ttf-freefont
 
 # Add PostgreSQL
 RUN apk add --no-cache postgresql postgresql-contrib
@@ -39,8 +42,7 @@ RUN chown -R dev:dev /app
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# Run as dev (has sudo when needed)
-USER dev
-
+# Entrypoint starts as root so it can remap `dev` to the host UID/GID on Linux,
+# then drops to `dev` (via su-exec) to run the actual command. `dev` has sudo.
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["/bin/sh"]

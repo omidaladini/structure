@@ -1,0 +1,69 @@
+FROM node:22-bookworm
+
+# Disable corepack download prompts
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+# Set SHELL for Claude Code (needs bash, not just sh)
+ENV SHELL=/bin/bash
+
+# Configure Puppeteer to use system Chromium
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+ENV CHROME_BIN=/usr/bin/chromium
+
+# Base system packages. Mirrors the Alpine image's toolset, on Debian:
+#  - sudo, ca-certificates, curl, gnupg: base tooling; setup.sh scripts rely on
+#    them, and gnupg/curl are needed to add the PostgreSQL apt repo below.
+#  - passwd: provides usermod/groupmod for the entrypoint's UID/GID remap.
+#  - gosu: Debian's equivalent of Alpine's su-exec (drop privileges to `dev`).
+#    Symlinked to `su-exec` below so the single entrypoint script works on both.
+#  - chromium + fonts: headless browser testing (puppeteer).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      sudo bash curl ca-certificates gnupg passwd gosu \
+      chromium fonts-freefont-ttf libnss3 \
+    && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
+    && rm -rf /var/lib/apt/lists/*
+
+# PostgreSQL 18 from the official PGDG apt repo. Debian bookworm's own repo only
+# ships PG 15, but the Alpine image (structure:latest) ships PG 18 — and a data
+# dir initialized by one major version cannot be read by another. Pinning both
+# images to PG 18 keeps an app's db/ dir portable across the two bases. PGDG is
+# the upstream PostgreSQL project's Debian packaging, so this is stock PG 18, not
+# a fork. Binaries land in /usr/lib/postgresql/18/bin (the entrypoint globs it).
+RUN install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+         -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+         > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-18 postgresql-contrib-18 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install pnpm
+RUN corepack enable && corepack prepare pnpm@latest --activate
+
+# Install Claude Code
+RUN npm install -g @anthropic-ai/claude-code
+
+# Create non-root user with sudo access. node:bookworm already has a `node`
+# user at uid/gid 1000; create a separate `dev` user (the entrypoint remaps it
+# to the host UID/GID on Linux) with passwordless sudo.
+RUN groupadd -r dev && useradd -r -g dev -m -d /home/dev dev \
+    && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# Create postgres data directory and runtime directory
+RUN mkdir -p /var/lib/postgresql/data && chown -R dev:dev /var/lib/postgresql
+RUN mkdir -p /run/postgresql && chown dev:dev /run/postgresql
+
+# Create app directory and set ownership
+WORKDIR /app
+RUN chown -R dev:dev /app
+
+# Copy entrypoint
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+# Entrypoint starts as root so it can remap `dev` to the host UID/GID on Linux,
+# then drops to `dev` (via su-exec) to run the actual command. `dev` has sudo.
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["/bin/bash"]

@@ -3,7 +3,7 @@ import { spawn } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { STRUCTURE_HOME } from '../config.js';
-import { findDocker, dockerEnv, checkDocker } from '../docker.js';
+import { findDocker, dockerEnv, checkDocker, hostUserEnv } from '../docker.js';
 
 export async function setup(): Promise<void> {
   const dockerPath = await findDocker();
@@ -34,6 +34,7 @@ export async function setup(): Promise<void> {
     '--rm',
     '-it',
     '--name', 'structure-setup',
+    ...hostUserEnv(),
     '-v', `${claudeDir}:/home/dev/.claude:rw`,
     '-v', `${claudeJson}:/home/dev/.claude.json:rw`,
     '-w', '/app',

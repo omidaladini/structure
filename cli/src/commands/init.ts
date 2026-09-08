@@ -59,6 +59,7 @@ export async function init(): Promise<void> {
 apps_dir: ${appsDir}
 libs_dir: ${libsDir}
 docker_image: ${dockerImage}
+remote_control: true
 `;
 
   if (ngrokDomain) {

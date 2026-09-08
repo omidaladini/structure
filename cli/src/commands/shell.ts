@@ -34,7 +34,9 @@ export async function shellApp(name: string): Promise<void> {
   if (isContainerRunning(dockerPath, containerName)) {
     console.log(`Attaching shell to running container: ${containerName}`);
     console.log('---');
-    const docker = spawn(dockerPath, ['exec', '-it', containerName, '/bin/bash'], {
+    // Attach as `dev` (the entrypoint now starts as root to remap UIDs, so a
+    // plain exec would default to root).
+    const docker = spawn(dockerPath, ['exec', '-it', '--user', 'dev', containerName, '/bin/bash'], {
       stdio: 'inherit',
       env: dockerEnv(dockerPath),
     });
@@ -48,7 +50,8 @@ export async function shellApp(name: string): Promise<void> {
   const workspaceFiles = await generateWorkspaceFiles(name, libs);
   await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
-  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, config.docker_image);
+  const image = appConfig.image || config.docker_image;
+  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image);
 
   printMountInfo(name, libs, hostPort, true);
 
