@@ -1,6 +1,6 @@
 # Structure's inner Zellij header
 
-This bundled WASI plugin supplies the three-row tabs and non-selectable spacer
+This bundled WASI plugin supplies the single-row tabs and non-selectable spacer
 panes. It only requests Zellij's application-state read/change permissions to
 observe tabs and switch them on clicks. It runs no commands and reads no files.
 The image seeds these permissions for this exact bundled plugin path.

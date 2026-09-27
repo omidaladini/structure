@@ -80,11 +80,11 @@ def check_image(image):
         panes = json.loads(inside(zellij + 'zellij action list-panes --json').stdout)
         terminals = [pane for pane in panes if not pane['is_plugin']]
         assert len(terminals) == 4
-        assert all(p['pane_x'] == 1 and p['pane_columns'] == 118 and p['pane_y'] == 4 and p['pane_rows'] == 23 for p in terminals), terminals
+        assert all(p['pane_x'] == 1 and p['pane_columns'] == 118 and p['pane_y'] == 2 and p['pane_rows'] == 25 for p in terminals), terminals
         # Inset geometry must survive a smaller terminal; only the visible tab resizes.
         output = b''
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-        eventually(zellij + "zellij action list-panes --json | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(p=>!p.is_plugin&&p.tab_name===\"Claude\"&&p.pane_x===1&&p.pane_columns===78&&p.pane_y===4&&p.pane_rows===17)?0:1))'")
+        eventually(zellij + "zellij action list-panes --json | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(p=>!p.is_plugin&&p.tab_name===\"Claude\"&&p.pane_x===1&&p.pane_columns===78&&p.pane_y===2&&p.pane_rows===19)?0:1))'")
         # Check the actual terminal output, not just the KDL: a complete purple box.
         end = time.monotonic() + 10
         while not all(marker in output for marker in ['╭'.encode(), '╮'.encode(), '╰'.encode(), '╯'.encode(), b'38;2;192;132;252']):
@@ -106,14 +106,14 @@ def check_image(image):
                 assert time.monotonic() < end, 'Could not locate rendered tab bar\n' + output[-24000:].decode(errors='replace')
                 drain()
         tab_row, tab_column, tab_text = labels[-1]
-        assert tab_row == 3, (tab_row, tab_text)
+        assert tab_row == 2, (tab_row, tab_text)
         column = tab_column + tab_text.index('Codex') + 1
-        click_row = tab_row - 1  # The top padding of a tab is clickable too.
+        click_row = tab_row  # Compact tabs occupy exactly one row.
         os.write(fd, f'\x1b[<0;{column};{click_row}M\x1b[<0;{column};{click_row}m'.encode())
         eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Codex\"&&x.active)?0:1))'")
         # Return with the mouse so the following keyboard check must switch again.
         column = tab_column + tab_text.index('Claude') + 1
-        click_row = tab_row + 1  # Likewise for the bottom padding.
+        click_row = tab_row
         os.write(fd, f'\x1b[<0;{column};{click_row}M\x1b[<0;{column};{click_row}m'.encode())
         eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Claude\"&&x.active)?0:1))'")
         os.write(fd, b'\x19')
@@ -170,7 +170,7 @@ def check_image(image):
                 break
         else:
             raise AssertionError('Container did not exit')
-        print(image + ': Codex executable, one-cell margins, larger tabs, resize, purple rounded frame, three harness tabs plus passive Mailbox, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
+        print(image + ': Codex executable, one-cell margins, single-row tabs, resize, purple rounded frame, three harness tabs plus passive Mailbox, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
     finally:
         subprocess.run(['docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         os.close(fd)

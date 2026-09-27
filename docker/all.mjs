@@ -31,7 +31,7 @@ export function allLayout(config, cwd) {
         pane split_direction="vertical" {
             pane size=1 borderless=true { plugin location="file:/usr/local/lib/structure/structure-ui.wasm" { role "spacer"; }; }
             pane {
-                pane size=3 borderless=true {
+                pane size=1 borderless=true {
                     plugin location="file:/usr/local/lib/structure/structure-ui.wasm" { app ${quote(clean(config.app))}; }
                 }
                 pane name=${quote(`${clean(config.app)} / ${entry.label}  |  Ctrl+Y: 1/2/3/4 tabs, q menu`)} command=${quote(command[0])} close_on_exit=false focus=true {

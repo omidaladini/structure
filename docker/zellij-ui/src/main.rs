@@ -69,8 +69,8 @@ impl ZellijPlugin for Ui {
             x += width + gap;
         }
         let brand = format!("STRUCTURE / {}", self.app);
-        if rows >= 2 && cols.saturating_sub(x) >= brand.len() + 2 {
-            print!("\x1b[2;{}H\x1b[38;2;192;132;252m{}\x1b[0m", cols - brand.len(), brand);
+        if cols.saturating_sub(x) >= brand.len() + 2 {
+            print!("\x1b[{};{}H\x1b[38;2;192;132;252m{}\x1b[0m", rows.min(2), cols - brand.len(), brand);
         }
     }
 }

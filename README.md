@@ -139,7 +139,7 @@ PostgreSQL cleanly and ends the container. Closing the terminal also ends the
 session; this is not a detached-container mode.
 
 Choose **4 — All** to open Claude, Codex, and OpenCode concurrently in three
-named harness tabs inside the same container, plus a fourth **Mailbox** tab. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, larger three-row clickable tabs, and a
+named harness tabs inside the same container, plus a fourth **Mailbox** tab. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, compact single-row clickable tabs, and a
 `container-<app>` session label to distinguish it from your host terminal.
 Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, or **4**; **Ctrl+Y**, then **q**
 closes all three harnesses and returns to the launcher. Escape cancels the prefix.
