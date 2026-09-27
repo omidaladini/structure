@@ -73,7 +73,7 @@ fi
 
 # Docker creates nested mount parents as root. Own only the directories here,
 # leaving shared credential files untouched by this step.
-for d in /home/dev/.codex /home/dev/.local /home/dev/.local/share /home/dev/.local/share/opencode /home/dev/.config /home/dev/.config/opencode; do
+for d in /home/dev/.cache /home/dev/.codex /home/dev/.local /home/dev/.local/share /home/dev/.local/share/opencode /home/dev/.config /home/dev/.config/opencode; do
   mkdir -p "$d"
   chown dev:dev "$d" 2>/dev/null || true
 done
@@ -141,6 +141,11 @@ if [ -f "./setup.sh" ]; then
   echo "Running setup.sh..."
   su-exec dev bash ./setup.sh
   echo "---"
+fi
+
+# Workspace-wide mailbox service. Auth/setup containers do not opt in.
+if [ -n "${STRUCTURE_MAIL_APP:-}${STRUCTURE_LAUNCHER_CONFIG:-}" ]; then
+  run_as_dev node /usr/local/lib/structure/mail/dist/supervisor.mjs "$@"
 fi
 
 # Execute the command passed to docker as dev

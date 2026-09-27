@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { configure } from "../src/config.js";
+
+test("Claude explicit settings retain user hooks and permissions alongside mailbox settings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mail-config-"));
+  try {
+    const userHook = { hooks: [{ type: "command", command: "user-hook" }] };
+    const result = await configure("claude", ["claude", "--settings", JSON.stringify({
+      model: "custom", hooks: { Stop: [userHook] }, permissions: { allow: ["Read"], deny: ["Bash"] },
+    }), "--resume"], join(dir, "context.json"), {});
+    assert.equal(result.argv.filter(a => a === "--settings").length, 1);
+    const settings = JSON.parse(await readFile(result.argv[result.argv.indexOf("--settings") + 1], "utf8"));
+    assert.equal(settings.model, "custom");
+    assert.deepEqual(settings.hooks.Stop[0], userHook);
+    assert.equal(settings.hooks.Stop.length, 2);
+    assert.deepEqual(settings.permissions.deny, ["Bash"]);
+    assert.deepEqual(settings.permissions.allow, ["Read", "mcp__structure_mail__*"]);
+    assert(result.argv.includes("--resume"));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("OpenCode keeps existing providers, plugins, and MCP servers; Codex keeps its private home", async () => {
+  const existing = { provider: { custom: {} }, plugin: ["user-plugin"], mcp: { existing: {} }, permission: { edit: "ask" } };
+  const result = await configure("opencode", ["opencode"], "/tmp/context.json", { OPENCODE_CONFIG_CONTENT: JSON.stringify(existing) });
+  const config = JSON.parse(result.env.OPENCODE_CONFIG_CONTENT!);
+  assert.deepEqual(config.provider, existing.provider);
+  assert.deepEqual(config.mcp.existing, {});
+  assert.equal(config.plugin[0], "user-plugin");
+  assert.equal(config.permission.edit, "ask");
+  assert.equal(config.permission["structure_mail_*"], "allow");
+  const env = { CODEX_HOME: "/private/app/codex" };
+  const codex = await configure("codex", ["codex", "--resume"], "/tmp/context.json", env);
+  assert.equal(codex.env, env);
+  assert(codex.argv.includes("--resume"));
+});

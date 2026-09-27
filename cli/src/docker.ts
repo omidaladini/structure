@@ -211,7 +211,7 @@ export function buildDockerArgs(
   // user. macOS Docker Desktop maps ownership automatically, so we skip it there.
   args.push(...hostUserEnv());
 
-  args.push('-e', `HOST_PORT=${hostPort}`);
+  args.push('-e', `HOST_PORT=${hostPort}`, '-e', `STRUCTURE_MAIL_APP=${appName}`);
   if (harness) {
     const ctx = { appName, appDir, hostPort };
     args.push(...harness.containerEnv(ctx));

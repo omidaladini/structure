@@ -1,2 +1,5 @@
 
 zellij-ui/target/
+
+mail/node_modules/
+mail/dist/

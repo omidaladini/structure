@@ -88,6 +88,9 @@ test('Claude --once preserves baseline argv apart from batch TTY allocation', as
           assert.equal(before.status, 0, before.stderr);
           assert.equal(after.status, 0, after.stderr);
           assert(before.argv);
+          const mailEnv=after.argv.indexOf('STRUCTURE_MAIL_APP=sample');
+          assert(mailEnv>0);
+          after.argv.splice(mailEnv-1,2);
           assert.deepEqual(after.argv, before.argv);
         }
       }

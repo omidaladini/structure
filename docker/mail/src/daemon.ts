@@ -1,0 +1,145 @@
+import http from "node:http";
+import { chmod, readFile, rm } from "node:fs/promises";
+import pg from "pg";
+import { Store } from "./store.js";
+import { senderNotice, errorText } from "./common.js";
+export async function serve(
+  socket: string,
+  admin: string,
+  monitor: string,
+  pool: pg.Pool,
+) {
+  const store = new Store(pool);
+  await store.init();
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method !== "POST" || req.url !== "/rpc")
+        throw new Error("Unknown endpoint");
+      let text = "";
+      for await (const chunk of req) {
+        text += chunk;
+        if (Buffer.byteLength(text) > 65536)
+          throw new Error("Request too large");
+      }
+      const { op, args = {} } = JSON.parse(text);
+      const token = (req.headers.authorization || "").replace(/^Bearer /, "");
+      let result: unknown;
+      if (token === admin) {
+        if (op === "register") result = await store.register(args);
+        else if (op === "health") result = { ok: true };
+        else throw new Error("Unknown launcher operation");
+      } else if (token === monitor) {
+        if (op === "history") result = await store.history(args);
+        else if (op === "list_agents") result = await store.list();
+        else throw new Error("Monitor is read-only");
+      } else {
+        const caller = await store.caller(
+          token,
+          op === "register_agent" || op === "heartbeat",
+        );
+        switch (op) {
+          case "register_agent":
+            result = await store.reconnect(caller.id);
+            break;
+          case "heartbeat":
+            result = await store.heartbeat(caller.id);
+            break;
+          case "unregister_agent":
+            result = await store.state(caller.id, { state: "offline" });
+            break;
+          case "state":
+            result = await store.state(caller.id, args);
+            break;
+          case "list_agents":
+            result = await store.list();
+            break;
+          case "send_message":
+            result = await store.send(caller, args);
+            break;
+          case "get_messages":
+            result = await store.get(caller, args);
+            break;
+          case "ack_messages":
+            result = await store.ack(caller, args);
+            break;
+          case "wake":
+            result = await store.tx(async (c) => {
+              const w = (
+                await c.query(
+                  `SELECT w.* FROM wake_state w JOIN agents a ON a.id=w.agent WHERE a.active_run=$1 AND w.due<=now() AND (w.claimed_until IS NULL OR w.claimed_until<now()) AND w.attempts<3 FOR UPDATE OF w`,
+                  [caller.id],
+                )
+              ).rows[0];
+              if (!w || caller.state !== "idle") return null;
+              const rows = (
+                await c.query(
+                  `SELECT DISTINCT a.label FROM messages m JOIN agents a ON a.id=m.sender WHERE m.recipient=$1 AND m.ack_at IS NULL`,
+                  [caller.agent],
+                )
+              ).rows;
+              if (!rows.length) return null;
+              await c.query(
+                "UPDATE wake_state SET claimed_until=now()+interval '30 seconds',run=$2 WHERE agent=$1",
+                [caller.agent, caller.id],
+              );
+              return {
+                generation: w.generation,
+                text: senderNotice(rows.map((r) => r.label)),
+                target: caller.target,
+              };
+            });
+            break;
+          case "wake_result": {
+            if (!/^\d+$/.test(String(args.generation)))
+              throw new Error("Invalid wake generation");
+            await pool.query(
+              `UPDATE wake_state SET notified=$3,claimed_until=NULL,attempts=CASE WHEN generation=$3 THEN attempts+1 ELSE 0 END,due=CASE WHEN generation=$3 THEN now()+interval '60 seconds' ELSE now()+interval '400 milliseconds' END WHERE agent=$1 AND run=$2`,
+              [caller.agent, caller.id, args.generation],
+            );
+            await pool.query("UPDATE agent_runs SET error=$2 WHERE id=$1", [
+              caller.id,
+              args.error ? String(args.error).slice(0, 200) : null,
+            ]);
+            result = { ok: true };
+            break;
+          }
+          default:
+            throw new Error("Unknown mailbox operation");
+        }
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: errorText(error) }));
+    }
+  });
+  await rm(socket, { force: true });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socket, resolve);
+  });
+  await chmod(socket, 0o600);
+  return { server, store };
+}
+if (process.argv[1]?.endsWith("/daemon.mjs")) {
+  const cfg = JSON.parse(await readFile(process.argv[2], "utf8"));
+  const pool = new pg.Pool({
+    host: "/run/postgresql",
+    user: "dev",
+    database: "structure_mail",
+    max: 8,
+  });
+  pool.on("error", (error) =>
+    console.error("Mailbox database connection:", error.message),
+  );
+  const { server } = await serve(cfg.socket, cfg.admin, cfg.monitor, pool);
+  const stop = () => {
+    server.close(() => {
+      void pool.end().then(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(1), 3000).unref();
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}

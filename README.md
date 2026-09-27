@@ -134,10 +134,33 @@ PostgreSQL cleanly and ends the container. Closing the terminal also ends the
 session; this is not a detached-container mode.
 
 Choose **4 — All** to open Claude, Codex, and OpenCode concurrently in three
-named tabs inside the same container. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, larger three-row clickable tabs, and a
+named harness tabs inside the same container, plus a fourth **Mailbox** tab. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, larger three-row clickable tabs, and a
 `container-<app>` session label to distinguish it from your host terminal.
-Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, or **3**; **Ctrl+Y**, then **q**
+Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, or **4**; **Ctrl+Y**, then **q**
 closes all three harnesses and returns to the launcher. Escape cancels the prefix.
+The **Mailbox** tab shows live communications with sender, recipient, time, body,
+and acknowledgement status. Up/Down and Page Up/Down scroll; End returns to live
+updates. Keys 1/2/3 filter a conversation by harness, and 0 shows everyone.
+Page Up at the beginning loads older messages. Viewing this tab never fetches
+an agent's inbox, acknowledges a message, or produces a read receipt or viewer
+presence event.
+
+Each managed interactive harness starts with the `structure_mail` MCP configured.
+Its tools are `register_agent`, `unregister_agent`, `list_agents`, `send_message`,
+`get_messages`, and `ack_messages`. Registration is automatic. A wake-up says only
+“You have a message from Claude” (or names multiple senders); the recipient reads
+the body using `get_messages`. Sending supports reply IDs and idempotency keys.
+Mail is retained while a harness is offline and survives container recreation in
+the `structure_mail` database within the app's existing Postgres `db/` volume.
+Deleting that volume deletes mail too. Messages are currently stored as plaintext.
+
+Claude uses a native wake hook, OpenCode uses its session API, and Codex uses a
+PTY wrapper that waits for an idle, empty composer. A draft, dialog, or unrecognized
+prompt defers Codex delivery. Notifications coalesce and retries are bounded;
+mail is acknowledged only by the recipient. No extra mailbox approval or manual
+MCP setup is required. Existing harness authentication and organization policies
+still apply.
+
 Other keys pass through to the harness. A harness that exits leaves its tab open
 with Zellij’s restart prompt; the other harnesses keep running. Re-entering All
 starts fresh processes. App services and PostgreSQL survive returning to the menu.

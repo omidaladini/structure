@@ -47,6 +47,14 @@ RUN node /tmp/install-zellij.mjs && rm /tmp/install-zellij.mjs
 
 # Copy entrypoint
 COPY launcher.mjs menu.mjs terminal.mjs visuals.mjs scene.mjs all.mjs zellij.kdl structure-ui.wasm /usr/local/lib/structure/
+# Build mailbox runtime and its PTY module against this image's libc.
+RUN apk add --no-cache python3 make g++
+COPY mail/package.json mail/package-lock.json /usr/local/lib/structure/mail/
+RUN cd /usr/local/lib/structure/mail && npm ci
+COPY mail/src/ /usr/local/lib/structure/mail/src/
+COPY mail/build.mjs /usr/local/lib/structure/mail/
+RUN cd /usr/local/lib/structure/mail && npm run build && npm prune --omit=dev
+
 COPY --chown=dev:dev zellij-cache/ /home/dev/.cache/zellij/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

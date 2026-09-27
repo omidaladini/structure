@@ -1,0 +1,14 @@
+# Structure mail checks
+
+Run `npm ci`, `npm run typecheck`, and `npm run build` here for local development.
+The service is built into both images by `./structure build`.
+
+`test/store.test.ts` needs a disposable local PostgreSQL cluster. It exercises the real daemon and MCP stdio bridge, identity fencing, restart persistence, idempotent sends, fetch/ack authorization, wake gating/retries, and read-only monitoring. `test/config.test.ts` checks overlay preservation; `test/gate.test.ts` checks terminal readiness.
+
+To run without installing development dependencies into the runtime images, bundle the tests with esbuild (`--bundle --packages=external --platform=node --format=esm --out-extension:.js=.mjs`) and mount the output at `/usr/local/lib/structure/mail/test-dist`. Run `node --test test-dist/*.mjs` with that mail directory as the working directory in a disposable image using its normal entrypoint. Do not mount production database or credential directories.
+
+`python3 docker/mail/test/mail-smoke.py codex claude` (from the repository root) starts real harness TUIs against a local synthetic model, using disposable containers and fake accounts. It checks repeated sender-only wakes, body exclusion, and an unsent Codex draft. `MAIL_TEST_IMAGE=structure:debian` selects Debian. OpenCode's standard first-run dependency bootstrap needs network: use `MAIL_PROBE_NETWORK=1 python3 docker/mail/test/mail-smoke.py opencode`. Its model still points to localhost with a synthetic key; no production credentials are used.
+
+`native-probe.py` preserves the initial capability experiment. Codex queue does not wake its existing TUI in that experiment, which is why production uses the PTY adapter. It is not a passing acceptance test.
+
+The existing `cli/test/all-smoke.py`, `launcher-smoke.py`, and `terminal-smoke.py` cover four-tab Zellij startup/navigation, launcher transitions, and terminal backpressure.
