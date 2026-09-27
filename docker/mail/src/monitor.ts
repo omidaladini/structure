@@ -1,6 +1,5 @@
-import { emitKeypressEvents } from "node:readline";
-import { stripVTControlCharacters } from "node:util";
-import stringWidth from "string-width";
+import { monitorInput } from "./monitor-input.js";
+import { MailView, wrap, type Message } from "./monitor-view.js";
 import { context, rpc, errorText } from "./common.js";
 import { writeTerminal } from "../../terminal.mjs";
 const ctx = process.env.STRUCTURE_MAIL_MONITOR
@@ -12,38 +11,8 @@ if (!ctx) {
   );
   process.exit(0);
 }
-const clean = (s: string) =>
-  stripVTControlCharacters(s)
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
-    .replaceAll("\t", "    ");
-function wrap(s: string, width: number) {
-  const rows: string[] = [];
-  for (const paragraph of clean(s).split("\n")) {
-    let line = "",
-      used = 0;
-    for (const { segment } of new Intl.Segmenter().segment(paragraph)) {
-      const n = stringWidth(segment);
-      if (used + n > width) {
-        rows.push(line);
-        line = "";
-        used = 0;
-      }
-      line += segment;
-      used += n;
-    }
-    rows.push(line);
-  }
-  return rows;
-}
-let messages: any[] = [],
-  agents: any[] = [],
-  error = "",
-  offset = 0,
-  follow = true,
-  filter = "",
-  busy = false,
-  dirty = false,
-  closed = false;
+const view = new MailView();
+let agents: any[] = [], error = "", busy = false, dirty = false, closed = false;
 let previous: string[] = [];
 async function draw() {
   if (closed) return;
@@ -57,25 +26,13 @@ async function draw() {
       height = Math.max(8, process.stdout.rows || 24);
     const lines: string[] = [];
     const fit = (s: string) => wrap(s, width - 2)[0] || "";
-    const body: string[] = [];
-    for (const m of [...messages].reverse()) {
-      if (filter && m.sender !== filter && m.recipient !== filter) continue;
-      body.push(
-        `\x1b[1;38;5;183m${fit(`${new Date(m.created_at).toLocaleTimeString()}  ${m.sender} -> ${m.recipient}  [${m.ack_at ? "acknowledged" : "pending"}]`)}\x1b[0m`,
-      );
-      body.push(...wrap(m.body, width - 4).map((s) => "  " + s));
-      body.push("");
-    }
-    if (!body.length)
-      body.push(error || "No messages yet. Communications will appear here.");
-    const available = height - 6,
-      max = Math.max(0, body.length - available);
-    offset = follow ? max : Math.max(0, Math.min(offset, max));
+    const body = view.layout(width, height - 6);
+    if (!body.length) body.push(error || "No messages yet. Communications will appear here.");
     lines.push(
       "\x1b[1;38;5;183mMAILBOX\x1b[0m  " +
-        (follow ? "LIVE" : "SCROLL") +
+        (view.follow ? "LIVE" : "SCROLL") +
         "  " +
-        (filter || "all agents"),
+        (view.filter || "all agents"),
     );
     lines.push(
       fit(
@@ -89,7 +46,7 @@ async function draw() {
       )}`).join(" | ")
       : "No pending mail"));
     lines.push("\x1b[38;5;60m" + "─".repeat(width - 1) + "\x1b[0m");
-    lines.push(...body.slice(offset, offset + available));
+    lines.push(...body);
     while (lines.length < height - 2) lines.push("");
     lines.push(
       fit(
@@ -100,7 +57,7 @@ async function draw() {
     );
     lines.push(
       fit(
-        "Up/Down PgUp/PgDn scroll | End live | 0 all 1 Claude 2 Codex 3 OpenCode",
+        "Wheel/Arrows PgUp/PgDn scroll | End live | 0 all 1 Claude 2 Codex 3 OpenCode",
       ),
     );
     let text = "";
@@ -117,94 +74,75 @@ async function draw() {
     }
   }
 }
-let loading = false;
-async function older() {
-  if (loading || !messages.length) return;
-  loading = true;
+let refreshing = false, loadingOlder = false, oldestReached = false;
+let olderLines = 0, olderRevision = 0;
+async function older(lines: number) {
+  if (oldestReached || !view.messages.length) return;
+  olderLines = loadingOlder ? olderLines + lines : lines;
+  olderRevision = view.revision;
+  if (loadingOlder) return;
+  loadingOlder = true;
   try {
-    const old = await rpc<any[]>(ctx!, "history", {
-      limit: 100,
-      before: messages.at(-1).ordinal,
+    const old = await rpc<Message[]>(ctx!, "history", {
+      limit: 100, before: view.messages[0].ordinal,
     });
-    messages.push(...old);
-    offset = 0;
-    follow = false;
-  } catch (e) {
-    error = errorText(e);
-  } finally {
-    loading = false;
-    void draw();
-  }
+    oldestReached = old.length === 0;
+    view.merge(old);
+    // Preserve navigation performed while the request was in flight.
+    if (olderRevision === view.revision) view.move(-olderLines);
+    error = "";
+  } catch (e) { error = errorText(e); }
+  finally { loadingOlder = false; void draw(); }
 }
 async function refresh() {
-  if (loading || closed) return;
-  loading = true;
+  if (refreshing || closed) return;
+  refreshing = true;
   try {
     const [latest, list] = await Promise.all([
-      rpc<any[]>(ctx!, "history", { limit: 100 }),
+      rpc<Message[]>(ctx!, "history", { limit: 100 }),
       rpc<any[]>(ctx!, "list_agents"),
     ]);
     agents = list;
-    messages = follow
-      ? latest
-      : [
-          ...latest,
-          ...messages.filter((m) => !latest.some((n) => n.id === m.id)),
-        ];
+    if (view.follow && !loadingOlder) oldestReached = false;
+    view.merge(latest, view.follow && !loadingOlder);
     error = "";
-  } catch (e) {
-    error = errorText(e);
-  } finally {
-    loading = false;
-    void draw();
-  }
+  } catch (e) { error = errorText(e); }
+  finally { refreshing = false; void draw(); }
+}
+function scroll(lines: number) {
+  const atTop = view.offset === 0;
+  view.move(lines);
+  if (lines < 0 && atTop) void older(-lines);
+  void draw();
 }
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
-emitKeypressEvents(process.stdin);
-process.stdin.resume();
-process.stdin.on("keypress", (_, key) => {
-  if (key.ctrl && key.name === "c") return; // Keep the monitor available; Ctrl+Y q leaves All.
+const input = monitorInput(key => {
+  if (key.ctrl && key.name === "c") return;
   const page = Math.max(3, (process.stdout.rows || 24) - 6);
-  if (key.name === "up") {
-    follow = false;
-    offset--;
-  }
-  if (key.name === "down") {
-    follow = false;
-    offset++;
-  }
-  if (key.name === "pageup") {
-    follow = false;
-    if (offset === 0) void older();
-    else offset -= page;
-  }
-  if (key.name === "pagedown") {
-    follow = false;
-    offset += page;
-  }
-  if (key.name === "home") {
-    follow = false;
-    offset = 0;
-  }
-  if (key.name === "end") {
-    follow = true;
-  }
-  if (["0", "1", "2", "3"].includes(key.name)) {
-    filter = ["", "claude", "codex", "opencode"][Number(key.name)];
-    follow = true;
-  }
+  if (key.name === "up") scroll(-1);
+  else if (key.name === "down") scroll(1);
+  else if (key.name === "pageup") scroll(-page);
+  else if (key.name === "pagedown") scroll(page);
+  else if (key.name === "home") view.home();
+  else if (key.name === "end") view.end();
+  else if (["0", "1", "2", "3"].includes(key.name || ""))
+    view.select(["", "claude", "codex", "opencode"][Number(key.name)]);
+  else return;
   void draw();
-});
+}, scroll);
+process.stdin.on("data", input);
+process.stdin.resume();
 process.stdout.on("resize", () => {
   previous = [];
   void draw();
 });
-await writeTerminal("\x1b[?1049h\x1b[2J\x1b[?25l");
+await writeTerminal("\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h");
 await refresh();
 const timer = setInterval(refresh, 1000);
 for (const signal of ["SIGTERM", "SIGHUP"] as const)
-  process.on(signal, () => {
+  process.on(signal, async () => {
     closed = true;
     clearInterval(timer);
+    await writeTerminal("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l");
     process.exit(0);
   });

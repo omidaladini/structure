@@ -23,6 +23,7 @@ def check_image(image):
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp('docker', ['docker', 'run', '--rm', '--network', 'none', '--init', '-it', '--name', container,
+            *(['-v', os.environ['MAIL_TEST_DIST']+':/usr/local/lib/structure/mail/dist:ro'] if os.environ.get('MAIL_TEST_DIST') else []),
             '-e', 'TERM=xterm-256color', '-e', 'ZELLIJ=0', '-e', 'ZELLIJ_SESSION_NAME=outer-do-not-touch',
             '-e', 'STRUCTURE_LAUNCHER_CONFIG=' + json.dumps(config), image,
             'node', '/usr/local/lib/structure/launcher.mjs'])
@@ -123,6 +124,23 @@ def check_image(image):
         eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Mailbox\"&&x.active)?0:1))'")
         expect('MAILBOX')
         expect('Read-only view')
+        # Exercise the monitor's own scrolling through real Zellij mouse routing.
+        inside("psql -d structure_mail -c \"INSERT INTO messages(id,sender,sender_run,recipient,body,seq,idempotency_key) SELECT gen_random_uuid(),'claude',gen_random_uuid(),'codex','SCROLL_PROBE_' || i || chr(10) || repeat('body line' || chr(10),5),i,'scroll-probe-' || i FROM generate_series(1,120) i\"")
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_120")
+        os.write(fd, b'\x1b[<64;20;10M')
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q 'SCROLL  all agents'")
+        os.write(fd, b'\x1b[H')
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_21")
+        os.write(fd, b'\x1b[5~')
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_20")
+        os.write(fd, b'\x1b[F')
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_120")
+        # A monitor-only update can restart this pane without disturbing agents.
+        inside("kill $(pgrep -f '^node /usr/local/lib/structure/mail/dist/monitor.mjs$')")
+        eventually(zellij + "zellij action list-panes --json | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(p=>!p.is_plugin&&p.id===3&&p.exited)?0:1))'")
+        inside(zellij + "zellij action send-keys --pane-id 3 Enter")
+        eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_120")
+        inside('kill -0 "$(cat /tmp/claude.pid)" "$(cat /tmp/codex.pid)" "$(cat /tmp/opencode.pid)"')
         # Exiting one harness leaves the held tab and the other processes intact.
         inside('kill "$(cat /tmp/claude.pid)"')
         inside('kill -0 "$(cat /tmp/codex.pid)" && kill -0 "$(cat /tmp/opencode.pid)"')
@@ -152,7 +170,7 @@ def check_image(image):
                 break
         else:
             raise AssertionError('Container did not exit')
-        print(image + ': Codex executable, one-cell margins, larger tabs, resize, purple rounded frame, three harness tabs plus passive Mailbox, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
+        print(image + ': Codex executable, one-cell margins, larger tabs, resize, purple rounded frame, three harness tabs plus passive Mailbox, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
     finally:
         subprocess.run(['docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         os.close(fd)

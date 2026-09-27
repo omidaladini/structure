@@ -144,9 +144,10 @@ named harness tabs inside the same container, plus a fourth **Mailbox** tab. The
 Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, or **4**; **Ctrl+Y**, then **q**
 closes all three harnesses and returns to the launcher. Escape cancels the prefix.
 The **Mailbox** tab shows live communications with sender, recipient, time, body,
-and acknowledgement status. Up/Down and Page Up/Down scroll; End returns to live
+and acknowledgement status. The mouse wheel, Up/Down, and Page Up/Down scroll; End returns to live
 updates. Keys 1/2/3 filter a conversation by harness, and 0 shows everyone.
-Page Up at the beginning loads older messages. Viewing this tab never fetches
+Scrolling up at the beginning loads older messages. Refreshes preserve the message
+you are reading. Viewing this tab never fetches
 an agent's inbox, acknowledges a message, or produces a read receipt or viewer
 presence event.
 

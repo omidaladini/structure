@@ -17,3 +17,12 @@ Use `MAIL_PROBE_CWD_CHANGE=1 python3 docker/mail/test/mail-smoke.py claude codex
 to exercise Claude's watch after a real Bash directory change. The Codex probe
 clears an unsent draft and presses Escape before checking delivery; the input-gate
 test also verifies that Escape cannot bypass a visible draft or scrollback view.
+
+`python3 docker/mail/test/monitor-smoke.py` runs the real monitor in a local PTY
+against a synthetic Unix-socket service. It checks wheel/click parsing, Page Up
+during a delayed refresh, older-history loading, navigation while requests are
+pending, and read-only RPC use. `test/monitor.test.ts` covers fragmented mouse
+reports and stable history anchors. The Zellij All smoke test seeds disposable
+mail, checks wheel/keyboard pagination, and restarts only the monitor while
+verifying that harness processes survive. Set `MAIL_TEST_DIST` to an absolute
+local `dist` path to test a monitor build without rebuilding Docker images.
