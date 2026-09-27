@@ -18,14 +18,14 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
 '''
   start+='mkdir -p /home/dev/probe-codex; cat > /home/dev/probe-codex/config.toml <<\'CONFIG\'\n'+config+'CONFIG\nexec node /usr/local/lib/structure/mail/dist/wrapper.mjs codex codex --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust "Initial probe"'
  elif harness=='claude':
-  settings={'hooks':{'SessionStart':[{'hooks':[{'type':'command','command':'node /probe/probe-hook.mjs'}]}],'FileChanged':[{'hooks':[{'type':'command','command':'node /probe/probe-hook.mjs','asyncRewake':True}]}]}}
+  settings={}
   start+='mkdir -p /tmp/claude; touch /tmp/mail-probe-signal; cat > /tmp/claude/.claude.json <<\'CONFIG\'\n'+json.dumps({'hasCompletedOnboarding':True,'bypassPermissionsModeAccepted':True,'customApiKeyResponses':{'approved':['synthetic-probe-key'],'rejected':[]},'theme':'dark','projects':{'/app':{'hasTrustDialogAccepted':True}}})+'\nCONFIG\ncat > /tmp/claude/settings.json <<\'CONFIG\'\n'+json.dumps(settings)+'\nCONFIG\nexec node /usr/local/lib/structure/mail/dist/wrapper.mjs claude claude --dangerously-skip-permissions --model claude-sonnet-4-5'
  else:
   config={'model':'openai/test-model','provider':{'openai':{'options':{'baseURL':'http://127.0.0.1:3981/v1','apiKey':'synthetic-probe-key'},'models':{'test-model':{'name':'Test','limit':{'context':128000,'output':4096}}}}}}
   start+='cat > /tmp/opencode.json <<\'CONFIG\'\n'+json.dumps(config)+'\nCONFIG\nexec node /usr/local/lib/structure/mail/dist/wrapper.mjs opencode opencode --print-logs --log-level DEBUG --port 4099 --prompt "Initial probe"'
  pid,fd=pty.fork()
  if pid==0:
-  os.execvp('docker',['docker','run','--rm','--init','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','MAIL_PROBE_CWD_CHANGE='+os.environ.get('MAIL_PROBE_CWD_CHANGE','0'),'-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',str(ROOT.parent/'dist')+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
+  os.execvp('docker',['docker','run','--rm','--init','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','MAIL_PROBE_CWD_CHANGE='+os.environ.get('MAIL_PROBE_CWD_CHANGE','0'),'-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',os.environ.get('MAIL_PROBE_DIST',str(ROOT.parent/'dist'))+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
  fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack('HHHH',40,140,0,0))
  output=b''
  def drain(seconds):
@@ -37,7 +37,11 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
     except OSError:return
     output+=chunk
     if b'\x1b[6n' in chunk:os.write(fd,b'\x1b[1;1R')
- def inside(*args):return subprocess.run(['docker','exec',name,*args],capture_output=True,text=True,timeout=10)
+ def inside(*args):
+  result=subprocess.run(['docker','exec',name,*args],capture_output=True,text=True,timeout=10)
+  if args[:2]==('node','/probe/probe-mail.mjs'):
+   assert result.returncode==0, result.stderr
+  return result
  try:
   drain(5)
   # First-launch confirmations are answered only in this fake-account probe.
@@ -51,6 +55,10 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   Path('/tmp/mail-probe-'+harness+'.terminal').write_bytes(output)
   if harness=='opencode':drain(15)
   print(harness,'registered:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
+  if harness=='claude' and os.environ.get('MAIL_PROBE_STOP_FAILURE')=='1':
+   inside('sh','-c','node /probe/fault-state.mjs > /tmp/mail-fault.log 2>&1 &')
+   drain(1)
+   assert inside('test','-f','/tmp/mail-fault-ready').returncode==0
   if harness=='codex':
    os.write(fd,b'My unsent draft');drain(1)
   print('send:',inside('node','/probe/probe-mail.mjs','send',harness).stdout,flush=True)
@@ -67,6 +75,8 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   print(harness,'wake reached model:',delivered,flush=True)
   print('state:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
   assert delivered, 'Notification did not wake '+harness
+  if harness=='claude' and os.environ.get('MAIL_PROBE_STOP_FAILURE')=='1':
+   assert inside('test','-f','/tmp/mail-stop-failed').returncode==0, 'Stop fault was not exercised'
   assert 'structure_mail' in requests, 'Mailbox MCP was not advertised to '+harness
   if harness=='claude':
    if os.environ.get('MAIL_PROBE_CWD_CHANGE')=='1':assert 'tool_cwd_probe' in requests, 'Cwd regression did not execute the synthetic shell tool'
@@ -77,6 +87,11 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   assert 'PRIVATE_MAIL_BODY_MUST_ONLY_TRAVEL_THROUGH_MCP' not in requests, 'Wake leaked the message body'
   inside('node','/probe/probe-mail.mjs','ack',harness)
   print('acknowledged:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
+  # Include an idle interval; short back-to-back probes miss delayed lifecycle events.
+  idle_seconds=int(os.environ.get('MAIL_PROBE_IDLE_SECONDS','0'))
+  if idle_seconds:
+   drain(idle_seconds)
+   print('after idle:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
   # A second arrival must wake the same existing TUI, not just the first turn.
   previous=sum('You have a message from' in json.loads(x)['body'] for x in requests.splitlines())
   print('send again:',inside('node','/probe/probe-mail.mjs','send',harness,'second-message').stdout,flush=True)

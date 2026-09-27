@@ -1,6 +1,8 @@
 import http from "node:http";
 import { chmod, readFile, rm } from "node:fs/promises";
 import pg from "pg";
+import { dirname } from "node:path";
+import { flushLifecycle } from "./lifecycle.js";
 import { Store } from "./store.js";
 import { senderNotice, errorText } from "./common.js";
 export async function serve(
@@ -126,6 +128,16 @@ export async function serve(
     server.listen(socket, resolve);
   });
   await chmod(socket, 0o600);
+  let flushing = false;
+  const lifecycleTimer = setInterval(async () => {
+    if (flushing) return;
+    flushing = true;
+    try { await flushLifecycle(dirname(socket), store); }
+    catch { /* Retry on the next tick; the durable reports remain on disk. */ }
+    finally { flushing = false; }
+  }, 1000);
+  lifecycleTimer.unref();
+  server.once("close", () => clearInterval(lifecycleTimer));
   return { server, store };
 }
 if (process.argv[1]?.endsWith("/daemon.mjs")) {

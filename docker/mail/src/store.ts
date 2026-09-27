@@ -102,10 +102,12 @@ export class Store {
           .optional(),
         target: z.record(z.unknown()).optional(),
       })
+      .extend({ order: z.string().regex(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z-[0-9a-f-]{36}$/).optional() })
       .parse(input);
+    const target = { ...a.target, ...(a.order ? { lifecycle_order: a.order } : {}) };
     await this.pool.query(
-      "UPDATE agent_runs SET state=COALESCE($2,state),target=target || $3::jsonb,error=NULL WHERE id=$1",
-      [run, a.state, JSON.stringify(a.target || {})],
+      "UPDATE agent_runs SET state=COALESCE($2,state),target=target || $3::jsonb,error=NULL WHERE id=$1 AND ($4::text IS NULL OR target->>'lifecycle_order' IS NULL OR target->>'lifecycle_order'<=$4)",
+      [run, a.state, JSON.stringify(target), a.order],
     );
     return { ok: true };
   }

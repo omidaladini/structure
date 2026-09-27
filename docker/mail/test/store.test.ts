@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, mkdir, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import pg from "pg";
@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { serve } from "../src/daemon.js";
 import { rpc } from "../src/common.js";
+import { reportState, flushLifecycle } from "../src/lifecycle.js";
 
 test("persistent MCP mail, identities, offline retention, retry fencing, and passive monitoring", async () => {
   const db = "mail_test_" + randomBytes(6).toString("hex");
@@ -42,6 +43,29 @@ test("persistent MCP mail, identities, offline retention, retry fencing, and pas
       });
     }
     const { claude, codex, opencode } = contexts;
+    // A lost Stop report must survive, and an old retry must not overwrite a
+    // later user turn. Keep this spool outside the daemon's automatic scanner.
+    const spool = await mkdtemp(join(tmpdir(), "mail-lifecycle-test-"));
+    try {
+      const directory = join(spool, "agent-claude");
+      await mkdir(directory);
+      const durable = { ...claude, directory };
+      await writeFile(join(directory, "context.json"), JSON.stringify(durable));
+      await rpc(claude, "state", { state: "busy" });
+      await reportState({ ...durable, socket: join(spool, "missing.sock") }, "idle", {}, "Stop");
+      assert.equal((await daemon.store.caller(claude.token)).state, "busy");
+      assert((await readdir(directory)).some(f => f.startsWith("state-event-")));
+      await flushLifecycle(spool, daemon.store);
+      assert.equal((await daemon.store.caller(claude.token)).state, "idle");
+      await reportState({ ...durable, socket: join(spool, "missing.sock") }, "idle", {}, "Stop");
+      await new Promise(r => setTimeout(r, 5));
+      await reportState(durable, "busy", {}, "UserPromptSubmit");
+      await flushLifecycle(spool, daemon.store);
+      assert.equal((await daemon.store.caller(claude.token)).state, "busy", "stale Stop retry must not override a newer turn");
+      assert(!(await readdir(directory)).some(f => f.startsWith("state-event-")));
+      await reportState(durable, "idle", {}, "Stop");
+    } finally { await rm(spool, { recursive: true, force: true }); }
+
     await assert.rejects(
       rpc(admin, "register", {
         agent: "codex",

@@ -1,6 +1,7 @@
 import { readFile, open } from "node:fs/promises";
 import { join } from "node:path";
-import { context, rpc, instructions } from "./common.js";
+import { context, rpc, instructions, errorText } from "./common.js";
+import { reportState, lifecycleLog } from "./lifecycle.js";
 const ctx = await context(process.argv[2]);
 let raw = "";
 for await (const c of process.stdin) {
@@ -10,6 +11,11 @@ for await (const c of process.stdin) {
 const event = JSON.parse(raw);
 const isClaude = ctx.harness === "claude";
 try {
+  // Background subagents share these hooks, but do not own the parent TUI state.
+  if (isClaude && event.agent_id) {
+    await lifecycleLog(ctx, { event: event.hook_event_name, result: "ignored-subagent" });
+    process.exit(0);
+  }
   if (isClaude && event.hook_event_name === "CwdChanged") {
     // Claude replaces the dynamic watch list on every cwd change, even when
     // no hook provides a replacement. Keep this absolute signal path watched.
@@ -30,15 +36,21 @@ try {
       // One atomic claim per wake; a killed hook cannot strand a shared lock.
       const claim = await open(join(ctx.directory!, `consumed-${signal.wakeId}`), "wx", 0o600);
       await claim.close();
-      await rpc(ctx, "state", { state: "busy" }, 1500).catch(() => {});
+      await reportState(ctx, "busy", {}, "FileChanged");
       console.error(signal.text);
       process.exitCode = 2;
     }
   } else {
     const kind = event.hook_event_name;
+    if (kind === "Notification" && !["idle_prompt", "elicitation_dialog", "elicitation_url_dialog"].includes(event.notification_type)) {
+      await lifecycleLog(ctx, { event: kind, notification: event.notification_type, result: "ignored-notification" });
+      process.exit(0);
+    }
     const state =
       kind === "SessionEnd"
         ? "offline"
+        : kind === "Notification" && event.notification_type === "idle_prompt"
+          ? "idle"
         : kind === "PermissionRequest" || kind === "Notification"
           ? "waiting"
           : kind === "Stop" || kind === "SessionStart"
@@ -48,7 +60,7 @@ try {
     const socket = process.env.CODEX_APP_SERVER_CONTROL_SOCKET;
     if (socket) target.socket = socket;
     if (kind === "SessionStart") await rpc(ctx, "register_agent");
-    await rpc(ctx, "state", { state, target });
+    await reportState(ctx, state, target, kind === "Notification" ? `Notification:${event.notification_type}` : kind);
     if (kind === "SessionStart") {
       const specific: Record<string, unknown> = {
         hookEventName: "SessionStart",
@@ -58,6 +70,7 @@ try {
       console.log(JSON.stringify({ hookSpecificOutput: specific }));
     }
   }
-} catch {
+} catch (error) {
+  await lifecycleLog(ctx, { event: event.hook_event_name, result: "error", error: errorText(error) });
   /* An unavailable mailbox must never block the user's session. */
 }

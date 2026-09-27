@@ -6,7 +6,7 @@ function rpc(ctx,op,args={}){return new Promise((resolve,reject)=>{const r=http.
 const action=process.argv[2],recipient=process.argv[3];
 if(action==='send'){
  const agent=recipient==='claude'?'codex':'claude',token='test-mail-peer-'.repeat(4);
- try{await rpc(admin,'register',{agent,harness:agent,token});}catch{}
+ try{await rpc({...admin,token},'register_agent');}catch{await rpc(admin,'register',{agent,harness:agent,token});}
  console.log(JSON.stringify(await rpc({...admin,token},'send_message',{recipient,body:'PRIVATE_MAIL_BODY_MUST_ONLY_TRAVEL_THROUGH_MCP',idempotency_key:process.argv[4]||'probe-message'})));
 }else if(action==='list'){
  const monitor=JSON.parse(fs.readFileSync(dir+'/monitor.json','utf8'));console.log(JSON.stringify(await rpc(monitor,'list_agents')));

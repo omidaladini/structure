@@ -47,7 +47,7 @@ export async function configure(
     ];
     hooks.Notification = [
       {
-        matcher: "elicitation_dialog|elicitation_url_dialog",
+        matcher: "^(idle_prompt|elicitation_dialog|elicitation_url_dialog)$",
         hooks: [{ type: "command", command: hook, timeout: 5 }],
       },
     ];

@@ -181,7 +181,12 @@ Claude uses a native wake hook, OpenCode uses its session API, and Codex uses a
 PTY wrapper that waits for an idle, empty composer. A draft, dialog, or unrecognized
 prompt defers Codex delivery. Notifications coalesce and retries are bounded;
 mail is acknowledged only by the recipient. Claude restores its mailbox watch
-after working-directory changes. For Codex, return from scrollback with Escape
+after working-directory changes. Hook lifecycle reports are saved locally until
+accepted by the mailbox service, so a transient reporting failure cannot leave a
+finished turn permanently marked busy. Older retries cannot overwrite newer turn
+states. Claude subagent events do not change the parent mailbox's status; native
+idle notifications provide an additional idle confirmation on newly launched
+sessions. For Codex, return from scrollback with Escape
 and leave the live composer empty to allow delivery. The Mailbox tab shows why
 a wake is deferred or whether Claude's hook failed to consume its signal; this
 is separate from message acknowledgement. No extra mailbox approval or manual

@@ -26,3 +26,24 @@ reports and stable history anchors. The Zellij All smoke test seeds disposable
 mail, checks wheel/keyboard pagination, and restarts only the monitor while
 verifying that harness processes survive. Set `MAIL_TEST_DIST` to an absolute
 local `dist` path to test a monitor build without rebuilding Docker images.
+
+The following command exercises a failed Stop-state RPC,
+recovery, a working-directory change, and repeated delivery after a long idle.
+
+```sh
+MAIL_PROBE_STOP_FAILURE=1 MAIL_PROBE_CWD_CHANGE=1 MAIL_PROBE_IDLE_SECONDS=70 \
+  python3 docker/mail/test/mail-smoke.py claude
+```
+
+The fault proxy runs only in the disposable probe container. The production
+adapter is the only hook allowed to generate wake notices in this test. Test peers
+reconnect after idle lease expiry so a failed send cannot masquerade as a missed
+wake. `MAIL_PROBE_DIST` selects a compiled adapter directory for before/after
+regressions; `MAIL_TEST_IMAGE` selects the exact harness image under test.
+
+Lifecycle reports are atomically queued as `state-event-*.json` beside each run's
+context. The daemon replays them with an ordering check and removes them after
+acceptance. `lifecycle-events.jsonl` (128 KiB plus one rotated file) records event
+names, state/order, and reporting failures, without prompts, message bodies, or
+authentication tokens. Inspect it alongside the database state and signal markers
+when diagnosing missed wakes; a consumed signal alone does not prove message receipt.
