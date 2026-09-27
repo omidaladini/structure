@@ -1,18 +1,21 @@
-import { mkdir, access } from 'fs/promises';
 import { spawn } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { STRUCTURE_HOME } from '../config.js';
-import { findDocker, dockerEnv, checkDocker, hostUserEnv } from '../docker.js';
+import { HARNESSES, harnessForApp, seedHarnessFiles, type HarnessDescriptor } from '../harness.js';
+import { findDocker, dockerEnv, checkDocker, hostUserEnv, ensureHarnessSharedFiles } from '../docker.js';
 
-export async function setup(): Promise<void> {
+export async function setup(harness: HarnessDescriptor = HARNESSES.claude, appName?: string): Promise<void> {
+  if (harness.name === 'codex') {
+    if (!appName) throw new Error('Run: ./structure setup --harness codex <app>. Each app needs an independent login.');
+    harness = harnessForApp(harness, appName);
+  } else if (appName) {
+    throw new Error('An app name is only supported for Codex setup');
+  }
   const dockerPath = await findDocker();
   checkDocker(dockerPath);
+  await seedHarnessFiles(harness);
 
-  const claudeDir = join(STRUCTURE_HOME, 'claude');
-  await mkdir(claudeDir, { recursive: true });
-
-  // Read docker_image from config if available, otherwise default
   let imageName = 'structure:latest';
   const configPath = join(STRUCTURE_HOME, 'config.yaml');
   if (existsSync(configPath)) {
@@ -20,40 +23,25 @@ export async function setup(): Promise<void> {
     if (match) imageName = match[1].trim();
   }
 
-  const claudeJson = join(STRUCTURE_HOME, 'claude.json');
-  if (!existsSync(claudeJson)) {
-    const { writeFile } = await import('fs/promises');
-    await writeFile(claudeJson, '{}');
+  console.log(`Authenticating ${harness.displayName}${appName ? ` for ${appName}` : ' for containers'}...`);
+  console.log('Follow the sign-in instructions in the terminal.\n');
+  const args = ['run', '--rm', '-it', '--name', appName ? `structure-${appName}` : 'structure-setup', ...hostUserEnv()];
+  // Reserve the same Docker name as app launches so setup and the app cannot
+  // concurrently own this login. Docker enforces this atomically.
+  if (appName) {
+    console.log(`The app container structure-${appName} must be stopped before setup; preserve legacy Codex history first.`);
+    args.push(...harness.containerEnv({ appName, appDir: '/app', hostPort: 0 }));
   }
+  for (const m of harness.setupMounts()) args.push('-v', `${m.hostPath}:${m.containerPath}:${m.mode}`);
+  args.push('-w', '/app', imageName, harness.binary, ...harness.loginArgs);
 
-  console.log('Authenticating Claude for containers...');
-  console.log('This will open your browser to sign in.\n');
-
-  const args = [
-    'run',
-    '--rm',
-    '-it',
-    '--name', 'structure-setup',
-    ...hostUserEnv(),
-    '-v', `${claudeDir}:/home/dev/.claude:rw`,
-    '-v', `${claudeJson}:/home/dev/.claude.json:rw`,
-    '-w', '/app',
-    imageName,
-    'claude', 'auth', 'login',
-  ];
-
-  const docker = spawn(dockerPath, args, { stdio: 'inherit', env: dockerEnv(dockerPath) });
-
-  docker.on('close', async (code) => {
-    if (code === 0) {
-      try {
-        await access(join(claudeDir, '.credentials.json'));
-        console.log('\nSetup complete! Credentials saved to ~/.structure/claude/');
-        console.log('You can now run: ./structure claude <app>');
-      } catch {
-        console.log('\nSetup complete. Run ./structure claude <app> to start.');
-      }
-    }
-    process.exit(code ?? 0);
+  const code = await new Promise<number>((resolve, reject) => {
+    const docker = spawn(dockerPath, args, { stdio: 'inherit', env: dockerEnv(dockerPath) });
+    docker.on('error', reject);
+    docker.on('close', (code) => resolve(code ?? 1));
   });
+  if (code !== 0) process.exit(code);
+  await ensureHarnessSharedFiles(harness);
+  console.log(`\nSetup complete! Credentials saved to ${join(STRUCTURE_HOME, harness.sharedDirName)}/`);
+  console.log(`You can now run: ./structure ${harness.name} ${appName ?? '<app>'}`);
 }

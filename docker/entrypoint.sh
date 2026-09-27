@@ -58,15 +58,33 @@ run_as_dev() {
 [ -f /structure-staging/workspace.yaml ] && cp /structure-staging/workspace.yaml /app/pnpm-workspace.yaml
 [ -f /structure-staging/package.json ] && cp /structure-staging/package.json /app/package.json
 
-# Copy shared Claude settings into per-app .claude/. Credentials are NOT copied
-# here — they're bind-mounted read-write directly (see buildDockerArgs) so token
-# refreshes and in-session /login persist back to the shared credential file.
-mkdir -p /home/dev/.claude
-[ -f /structure-staging/settings.json ] && cp /structure-staging/settings.json /home/dev/.claude/settings.json
-# Ensure .claude (settings copy, dirs) belongs to dev after remapping. Skip the
-# rw-mounted credentials file: chowning a bind mount can fail or churn host perms,
-# and it's already owned correctly via HOST_UID/GID.
-chown dev:dev /home/dev/.claude /home/dev/.claude/settings.json 2>/dev/null || true
+# Preserve the existing Claude argv: its sandbox env selects the legacy target.
+settings_target="${STRUCTURE_SETTINGS_TARGET:-}"
+if [ -z "$settings_target" ] && [ "${CLAUDE_CODE_SANDBOXED:-}" = "1" ]; then
+  settings_target=/home/dev/.claude/settings.json
+fi
+if [ -n "$settings_target" ]; then
+  mkdir -p "$(dirname "$settings_target")"
+  if [ -f /structure-staging/settings.json ]; then
+    cp /structure-staging/settings.json "$settings_target"
+  fi
+  chown dev:dev "$(dirname "$settings_target")" "$settings_target" 2>/dev/null || true
+fi
+
+# Docker creates nested mount parents as root. Own only the directories here,
+# leaving shared credential files untouched by this step.
+for d in /home/dev/.codex /home/dev/.local /home/dev/.local/share /home/dev/.local/share/opencode /home/dev/.config /home/dev/.config/opencode; do
+  mkdir -p "$d"
+  chown dev:dev "$d" 2>/dev/null || true
+done
+
+# Codex persists project trust and preferences using atomic renames. Its config
+# must be a normal writable file, not a bind mount (even an rw file mount would
+# reject replacement with EBUSY). Seed a private copy once per container startup.
+if [ -f /structure-staging/codex-config.toml ]; then
+  cp /structure-staging/codex-config.toml /home/dev/.codex/config.toml
+  chown dev:dev /home/dev/.codex/config.toml
+fi
 
 # Ensure the (possibly freshly bind-mounted) postgres data dir is owned by dev
 # before init/start. Harmless on macOS; required on Linux for a brand-new db/.

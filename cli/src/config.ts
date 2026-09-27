@@ -20,6 +20,7 @@ export interface Config {
   docker_image: string;
   ngrok_domain?: string;
   remote_control: boolean;
+  cloudflare?: Record<string, unknown>;
 }
 
 export interface Secrets {
@@ -33,10 +34,12 @@ export interface Secrets {
 function coerceScalar(value: string): unknown {
   if (value === 'true') return true;
   if (value === 'false') return false;
+  if (value.startsWith('"') && value.endsWith('"')) return JSON.parse(value);
+  if (value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1).replaceAll("''", "'");
   return value;
 }
 
-function parseYaml(content: string): Record<string, unknown> {
+export function parseYaml(content: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   let currentSection: string | null = null;
 
@@ -56,7 +59,7 @@ function parseYaml(content: string): Record<string, unknown> {
     const nestedMatch = line.match(/^\s+(\w+):\s*(.+)$/);
     if (nestedMatch && currentSection) {
       const [, key, value] = nestedMatch;
-      (result[currentSection] as Record<string, string>)[key] = value.trim();
+      (result[currentSection] as Record<string, unknown>)[key] = coerceScalar(value.trim());
       continue;
     }
 
@@ -91,6 +94,7 @@ export function loadConfig(): Config {
     // Remote sessions are on by default; only an explicit `remote_control: false`
     // (parsed to the boolean false) disables them.
     remote_control: parsed.remote_control !== false,
+    cloudflare: parsed.cloudflare as Record<string, unknown> | undefined,
   };
 
   if (!config.apps_dir || !config.libs_dir) {

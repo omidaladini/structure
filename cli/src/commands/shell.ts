@@ -51,7 +51,7 @@ export async function shellApp(name: string): Promise<void> {
   await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
   const image = appConfig.image || config.docker_image;
-  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image);
+  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image, true, undefined, !!config.cloudflare);
 
   printMountInfo(name, libs, hostPort, true);
 

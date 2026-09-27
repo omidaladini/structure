@@ -1,8 +1,8 @@
 # Structure
 
-A CLI tool for running [Claude Code](https://docs.anthropic.com/en/docs/claude-code) in isolated Docker containers. Each app gets its own sandboxed environment with Node.js, PostgreSQL, Chromium, and full network access.
+A CLI tool for running Claude Code, Codex, and OpenCode in isolated Docker containers. Each app gets its own sandboxed environment with Node.js, PostgreSQL, Chromium, and full network access.
 
-Claude runs with `--dangerously-skip-permissions` inside the container, so it can install packages, run commands, and build your app without prompts — while staying isolated from your host system.
+Each harness runs with its automatic approval mode inside the container: Claude uses `--dangerously-skip-permissions`, Codex uses `--dangerously-bypass-approvals-and-sandbox`, and OpenCode uses `--auto`.
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ cd cli && npm install
 ./structure build
 ```
 
-This builds an Alpine-based image with Node.js, pnpm, Claude Code, PostgreSQL, and Chromium.
+This builds Alpine (`structure:latest`) and Debian (`structure:debian`) images with Node.js, pnpm, all three harnesses, Zellij, PostgreSQL, and Chromium. Set `"image": "structure:debian"` in an app’s `.structure` file when it needs apt or glibc.
 
 **2. Initialize your config:**
 
@@ -34,15 +34,67 @@ This builds an Alpine-based image with Node.js, pnpm, Claude Code, PostgreSQL, a
 
 This creates `~/.structure/` and asks for your apps/libs directories. Defaults to `~/.structure/apps` and `~/.structure/libs`.
 
-**3. Authenticate Claude:**
+**3. Authenticate the harnesses you use:**
 
 ```sh
-./structure setup
+./structure setup                     # Claude (default)
+./structure setup --harness codex my-app
+./structure setup --harness opencode
 ```
 
-Opens a browser for Claude OAuth. Credentials are saved to `~/.structure/claude/` and shared across all containers.
+Follow the login instructions in the terminal. Codex uses device-code login;
+open the displayed link in your host browser. Device-code login must be enabled
+for your account or workspace. See the [Codex authentication documentation](https://learn.chatgpt.com/docs/auth).
 
-Alternatively, if you have an `ANTHROPIC_API_KEY` set in your environment, you can skip this step — the key is passed into containers automatically.
+Claude and OpenCode credentials persist under `~/.structure/<harness>/` and
+are shared across their app containers. Codex uses an independent login for each
+app, stored in `~/.structure/codex/apps/<app>/`. Authenticate each Codex app once;
+its credentials, settings, and history persist across container restarts.
+Host Codex (`~/.codex`) and other apps have separate logins. Legacy shared Codex
+credentials are never copied into new app homes.
+
+Codex setup requires the app name and uses the same container name as an app
+launch, preventing setup from running alongside that app container. Stop the app
+container before setup. `setup` can run before `init` and seeds missing settings
+without overwriting existing files.
+
+The launch commands pass through `ANTHROPIC_API_KEY` for Claude,
+`OPENAI_API_KEY` for Codex, and both for OpenCode. Required credential files are
+still checked before launch. Keep `cli_auth_credentials_store = "file"` in each
+app's Codex `config.toml`.
+
+### Migrating an existing Codex container
+
+Older containers have ephemeral Codex history and a shared individual-file auth
+mount. **Preserve history before stopping or recreating one.** No automatic credential migration is performed.
+
+For each app:
+
+1. Stop any manually launched Codex remote daemon and preserve its Codex sessions
+   and SQLite state while the old container still exists. SQLite databases need
+   consistent snapshots, not copies of a live database without its WAL.
+2. Restore conversation state into `~/.structure/codex/apps/<app>/`, keeping that
+   directory private. Do not restore `auth.json`, remote sockets, or copied login
+   caches. Retain an untouched backup until the restored history is verified.
+3. Stop the old app container, then run `./structure setup --harness codex <app>`
+   and complete a fresh device login. Run `./structure codex <app>` to start again.
+
+If Codex is signed out, leave its TUI with Ctrl+C. Host recovery uses `codex login`
+from the host shell; app recovery uses the app-specific setup above. This CLI
+version does not accept `/login` in the chat.
+
+The [official concurrency guidance](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
+warns against sharing one managed login across concurrent jobs or machines.
+Copying a credential file creates another user of the same login. Each app's full
+Codex directory is mounted so atomic credential replacement remains visible and
+refresh writes persist. Manually starting extra Codex processes in a container
+still requires care; this change does not implement a central refresh broker.
+
+Mobile pairing through Linux `codex remote-control` remains experimental. The
+[documented mobile workflow](https://learn.chatgpt.com/docs/remote-connections)
+uses the desktop app on macOS or Windows. Structure does not start a Codex remote
+daemon automatically, and this credential fix does not certify phone history
+synchronization.
 
 ## Usage
 
@@ -52,19 +104,80 @@ Alternatively, if you have an `ANTHROPIC_API_KEY` set in your environment, you c
 ./structure new my-app
 ```
 
-Creates a new app in your apps directory with `package.json`, `tsconfig.json`, `setup.sh`, `run.sh`, and a `CLAUDE.md` that gives Claude context about the container environment.
+Creates a new app in your apps directory with `package.json`, `tsconfig.json`, `setup.sh`, `run.sh`, and an `AGENTS.md` brief shared by all harnesses. `CLAUDE.md` is a relative symlink to `AGENTS.md`. Existing apps are left untouched.
 
-### Run Claude on an app
+### Keep a container running while switching harnesses
+
+```sh
+./structure start my-app          # Open the selection menu
+./structure claude my-app         # Open Claude first, then return to the menu
+./structure codex my-app          # Open Codex first, then return to the menu
+./structure opencode my-app       # Open OpenCode first, then return to the menu
+```
+
+The full-screen ASCII launcher offers Claude, Codex, OpenCode, **All**, and **Exit container**
+in a floating pane on the left, with an extruded STRUCTURE title and outlined
+ASCII choice lettering. A slowly rotating assembly of nested frames,
+intersecting beams, and a polyhedral core remains visible around the pane. Cyan/violet
+lighting follows its surfaces and a depth buffer hides occluded geometry.
+The animation starts paused over SSH. **F2** toggles motion; navigating or typing
+pauses it immediately. Set `STRUCTURE_ANIMATION=off` (or `on`) before starting
+Structure to override the initial setting. Updates are incremental, with at most
+one frame in flight, a 10 fps ceiling, and an approximately 16 KiB/s animation budget.
+Use Up/Down and Enter,
+press a number shortcut, or type a harness name and press Enter. The layout adapts
+to terminal resizing; small terminals use compact lettering and non-TTY/dumb
+terminals fall back to a plain prompt. Exiting or interrupting a harness returns to the
+menu; PostgreSQL, background services, installed packages, and container state
+stay in place. App setup runs once when the container starts. Choosing exit stops
+PostgreSQL cleanly and ends the container. Closing the terminal also ends the
+session; this is not a detached-container mode.
+
+Choose **4 — All** to open Claude, Codex, and OpenCode concurrently in three
+named tabs inside the same container. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, larger three-row clickable tabs, and a
+`container-<app>` session label to distinguish it from your host terminal.
+Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, or **3**; **Ctrl+Y**, then **q**
+closes all three harnesses and returns to the launcher. Escape cancels the prefix.
+Other keys pass through to the harness. A harness that exits leaves its tab open
+with Zellij’s restart prompt; the other harnesses keep running. Re-entering All
+starts fresh processes. App services and PostgreSQL survive returning to the menu.
+All requires an interactive terminal.
+
+All uses the existing credential mounts: Codex authentication remains isolated per
+app container; Claude and OpenCode keep their existing shared authentication.
+A tab without credentials displays its host setup command. All three harnesses
+share the same working directory and files, so coordinate concurrent edits.
+
+Interactive sessions mount credentials for all configured harnesses at startup.
+Unconfigured harnesses show their setup command. Run setup on the host and restart
+the container before switching to a newly configured harness. Sessions do not
+transfer conversation history between harnesses.
+
+One-shot commands such as `claude -p`, `codex exec`, and `opencode run` skip the
+menu, mount only their own credentials, and preserve the command's exit status.
+They keep stdin open without requiring a TTY. Use Structure's `--once` flag to
+explicitly bypass the menu for any other harness command.
+
+```sh
+./structure codex my-app exec --skip-git-repo-check "What is in this project?"
+./structure claude my-app --once --resume
+```
+
+### Run a harness on an app
 
 ```sh
 ./structure claude my-app
+./structure codex my-app
+./structure opencode my-app
 ```
 
-Starts an interactive Claude Code session inside a Docker container. The container mounts your app directory (read-write) and any configured libraries.
+Starts an interactive harness session inside a Docker container. The container mounts your app directory (read-write) and any configured libraries.
 
-Pass extra args to Claude:
+Pass extra arguments after the app name:
 
 ```sh
+./structure codex my-app --model <model>
+./structure opencode my-app --model <provider/model>
 ./structure claude my-app --resume
 ./structure claude my-app -p "add a login page"
 ```
@@ -77,7 +190,7 @@ Pass extra args to Claude:
 ./structure run my-app            # Execute the app's run.sh
 ./structure expose my-app         # Expose via ngrok (requires ngrok + secrets config)
 ./structure build                 # Rebuild the Docker image
-./structure build --no-cache      # Rebuild from scratch (updates Claude Code)
+./structure build --no-cache      # Rebuild from scratch (updates the installed harnesses)
 ```
 
 ## How it works
@@ -85,11 +198,22 @@ Pass extra args to Claude:
 Each app runs in its own Docker container with:
 
 - **Port mapping**: Container port 3000 is mapped to a deterministic host port (based on app name)
-- **Volume mounts**: App directory, shared libraries, Claude credentials, and workspace config
+- **Volume mounts**: App directory, shared libraries, selected harness credentials, and workspace config
 - **PostgreSQL**: Running inside the container, data persisted in `<app>/db/`
 - **Chromium**: Pre-installed for headless browser testing via Puppeteer
 
-The container is ephemeral — system packages installed with `apk` are lost on restart. Add them to `setup.sh` to make them persist.
+The container is ephemeral — system packages installed with `apk` or `apt-get` are lost on restart. Add them to `setup.sh` to make them persist.
+
+Interactive launcher sessions mount all configured harness credentials; one-shot
+harness commands mount only the selected harness’s credentials. Fresh `shell`, `exec`,
+and `run` containers have no harness credential mounts. `shell` can also attach
+to an already-running harness container, where that container's mounts remain.
+
+Claude keeps per-app history in `<app>/.claude/`. Codex's full home (including
+credentials, project trust, settings, and sessions) persists outside the app
+repository at `~/.structure/codex/apps/<app>/`. OpenCode still shares credentials
+and configuration, with ephemeral home-directory session state and a read-only
+shared config. Its concurrent refresh coordination remains deferred.
 
 ### Shared libraries
 
@@ -128,7 +252,8 @@ Every `structure claude <app>` starts a named remote session (default name
 `<app>-<timestamp>`) that you can continue from the Claude app. Override the name
 by passing Claude's own flag — `structure claude <app> --remote-control my-name` —
 or disable it for a single run with `structure claude <app> --no-remote`. Set
-`remote_control: false` in config to turn it off by default.
+`remote_control: false` in config to turn it off by default. Remote-control
+handling is exclusive to Claude; Codex and OpenCode receive their arguments unchanged.
 
 ### Exposing apps with ngrok
 
@@ -149,6 +274,25 @@ Apps are protected with basic auth by default (user: `admin`, password from secr
 
 If `ngrok_domain` is set in config, apps are exposed at `<app-name>.<ngrok_domain>`.
 
+### Foreground Cloudflare Tunnel with Google login
+
+`structure tunnel setup` configures a shared tunnel and Google Access protection
+for `https://<app>.app.example.com/`. `structure tunnel start` runs on the host in the
+foreground; Ctrl-C stops exposure and leaves app containers running. Normal
+harness/app commands never start a tunnel automatically.
+
+`structure tunnel list` shows responding apps with their public URLs, stable
+ports, and HTTP statuses. Add `--all` to include stopped apps. These are local
+HTTP checks; public access still requires the foreground tunnel.
+
+Settings live globally in `~/.structure/config.yaml`. Apps are routed by directory
+name and their stable host port, even when stopped. New app directories are
+recognized without restarting the tunnel. The implementation uses Node's built-in
+APIs plus a verified `cloudflared` executable; no SDK or Docker image changes.
+
+See [Cloudflare setup and migration](CLOUDFLARE_TUNNEL.md) for Google OAuth, scoped
+API token permissions, wildcard certificate coverage, and existing ngrok domains.
+
 ## File structure
 
 ```
@@ -157,13 +301,34 @@ If `ngrok_domain` is set in config, apps are exposed at `<app-name>.<ngrok_domai
   secrets.yaml         # ngrok credentials (for expose command)
   claude/              # Claude OAuth credentials
   claude.json          # Claude config
+  codex/apps/<app>/    # independent login, config, and persistent Codex history
+  opencode/            # auth.json and opencode.json
 
 <apps_dir>/
   my-app/
     .structure         # Library dependencies
     setup.sh           # Runs on container start (install deps)
     run.sh             # Start the app
-    CLAUDE.md          # Context for Claude about the environment
+    AGENTS.md          # Shared context about the environment
+    CLAUDE.md          # Symlink to AGENTS.md
     src/
     db/                # PostgreSQL data (gitignored)
 ```
+
+## Development checks
+
+```sh
+cd cli
+npm run typecheck
+npm test
+npm run test:containers  # Requires both built images; uses synthetic credentials
+python3 test/terminal-smoke.py  # Input under real TTY output backpressure; no Docker
+python3 test/launcher-smoke.py  # Real-terminal switching and service-lifetime checks
+python3 test/all-smoke.py       # Concurrent Zellij tabs, shortcuts, cleanup; no credentials/network
+```
+
+The regression suite compares Claude’s direct (`--once`) Docker argv against
+baseline commit `0f39a0d` with a fixed clock, allowing the deliberate stdin/TTY
+change for batch commands. Interactive sessions now use the persistent menu. That commit must be present
+in the local Git history. It also checks harness isolation, setup failures, CLI
+validation, and the generated memory-file symlink.

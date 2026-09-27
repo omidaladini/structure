@@ -1,3 +1,7 @@
+import { runHarness } from './commands/harness.js';
+import { getHarness } from './harness.js';
+import { codexApp } from './commands/codex.js';
+import { opencodeApp } from './commands/opencode.js';
 import { runApp } from './commands/run.js';
 import { shellApp } from './commands/shell.js';
 import { newApp } from './commands/new.js';
@@ -8,6 +12,7 @@ import { exposeApp } from './commands/expose.js';
 import { init } from './commands/init.js';
 import { build } from './commands/build.js';
 import { execApp } from './commands/exec.js';
+import { tunnel } from './commands/tunnel.js';
 
 const [command, name] = process.argv.slice(2);
 
@@ -16,19 +21,36 @@ if (!command) {
   ./structure init             - Create ~/.structure/ with config
   ./structure new <app>        - Create new app
   ./structure lib <name>       - Create new library
+  ./structure start <app>      - Keep a container running with a harness selection menu
   ./structure run <app>        - Run app (executes run.sh)
   ./structure claude <app> [args] - Run Claude in sandboxed container (remote session on by default; --no-remote to disable)
+  ./structure codex <app> [args] - Run Codex in sandboxed container
+  ./structure opencode <app> [args] - Run OpenCode in sandboxed container
   ./structure shell <app>      - Open shell in sandboxed container
   ./structure exec <app> <cmd> - Execute command in container
   ./structure expose <app>     - Expose app via ngrok
-  ./structure setup            - Authenticate Claude for containers
+  ./structure tunnel setup    - Configure Cloudflare Tunnel and Google Access
+  ./structure tunnel start    - Serve app domains until Ctrl-C (host foreground)
+  ./structure tunnel list [--all] - List responding app URLs (or all configured apps)
+  ./structure setup [--harness claude|codex|opencode] [app] - Authenticate a harness (default: claude)
   ./structure build            - Build Docker image`);
   process.exit(0);
 }
 
 switch (command) {
+  case 'tunnel':
+    try { await tunnel(process.argv.slice(3)); }
+    catch (error) { console.error(`Error: ${(error as Error).message}`); process.exitCode = 1; }
+    break;
   case 'init':
     await init();
+    break;
+  case 'start':
+    if (!name) {
+      console.error('Error: app name required');
+      process.exit(1);
+    }
+    await runHarness(undefined, name);
     break;
   case 'claude':
     if (!name) {
@@ -37,6 +59,14 @@ switch (command) {
     }
     const claudeArgs = process.argv.slice(4);  // Everything after 'claude <app>'
     await claudeApp(name, claudeArgs);
+    break;
+  case 'codex':
+  case 'opencode':
+    if (!name) {
+      console.error('Error: app name required');
+      process.exit(1);
+    }
+    await (command === 'codex' ? codexApp : opencodeApp)(name, process.argv.slice(4));
     break;
   case 'run':
     if (!name) {
@@ -73,9 +103,23 @@ switch (command) {
     }
     await exposeApp(name);
     break;
-  case 'setup':
-    await setup();
+  case 'setup': {
+    const args = process.argv.slice(3);
+    if (args.length && (![2, 3].includes(args.length) || args[0] !== '--harness' || args[1].startsWith('-'))) {
+      console.error('Usage: structure setup [--harness claude|codex|opencode] [app]');
+      process.exit(1);
+    }
+    let harness;
+    try {
+      harness = getHarness(args[1] ?? 'claude');
+    } catch (error) {
+      console.error((error as Error).message);
+      process.exit(1);
+    }
+    try { await setup(harness, args[2]); }
+    catch (error) { console.error((error as Error).message); process.exitCode = 1; }
     break;
+  }
   case 'build':
     const noCache = process.argv.slice(3).includes('--no-cache');
     await build(noCache);

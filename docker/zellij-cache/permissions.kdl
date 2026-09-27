@@ -1,0 +1,4 @@
+"/usr/local/lib/structure/structure-ui.wasm" {
+    ReadApplicationState
+    ChangeApplicationState
+}

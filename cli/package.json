@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx src/index.ts"
+    "dev": "tsx src/index.ts",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:containers": "node --import tsx test/container-smoke.mjs"
   },
   "dependencies": {
     "tsx": "^4.19.0"

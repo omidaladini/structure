@@ -1,0 +1,104 @@
+import { access, stat } from 'fs/promises';
+import { join } from 'path';
+import { HARNESSES, harnessForApp, seedHarnessFiles, type HarnessDescriptor } from '../harness.js';
+import { loadConfig } from '../config.js';
+import {
+  findDocker,
+  getPortForApp,
+  readStructureConfig,
+  collectLibs,
+  generateWorkspaceFiles,
+  buildDockerArgs,
+  printMountInfo,
+  runDocker,
+  ensureAppDirs,
+  ensureHarnessSharedFiles,
+} from '../docker.js';
+
+export async function runHarness(harness: HarnessDescriptor | undefined, name: string, harnessArgs: string[] = []): Promise<void> {
+  const config = loadConfig();
+  const appDir = join(config.apps_dir, name);
+
+  try {
+    await access(appDir);
+  } catch {
+    console.error(`Error: app '${name}' not found at ${appDir}`);
+    process.exit(1);
+  }
+
+  const candidates = Object.values(HARNESSES).map(h => harnessForApp(h, name));
+  if (harness) harness = candidates.find(h => h.name === harness!.name)!;
+  const once = harnessArgs.includes('--once');
+  harnessArgs = harnessArgs.filter(arg => arg !== '--once');
+  const direct = !!harness && (once || isOneShot(harness, harnessArgs));
+  if (harness) await ensureHarnessSharedFiles(harness);
+  const available: HarnessDescriptor[] = [];
+  if (!direct) {
+    for (const candidate of candidates) {
+      await seedHarnessFiles(candidate);
+      const files = [...candidate.requiredSharedFiles().map(file => file.path),
+        ...candidate.defaults().map(file => file.path)];
+      const ready = await Promise.all(files.map(path => stat(path).then(s => s.isFile(), () => false)));
+      if (ready.every(Boolean)) available.push(candidate);
+    }
+  }
+  const mountedHarness: HarnessDescriptor = direct ? harness! : {
+    ...HARNESSES.claude,
+    name: 'launcher', displayName: 'harness launcher',
+    perAppDirs: [...new Set(available.flatMap(h => h.perAppDirs))],
+    containerEnv: ctx => available.flatMap(h => h.containerEnv(ctx)),
+    mounts: ctx => available.flatMap(h => h.mounts(ctx)),
+    apiKeyEnvVars: [...new Set(available.flatMap(h => h.apiKeyEnvVars))],
+  };
+
+  const appConfig = await readStructureConfig(appDir);
+  const libs = await collectLibs(appConfig, config.libs_dir);
+  const workspaceFiles = await generateWorkspaceFiles(name, libs);
+  await ensureAppDirs(appDir, mountedHarness);
+  const hostPort = getPortForApp(name);
+  const image = appConfig.image || config.docker_image;
+  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image, direct ? !isOneShot(harness!, harnessArgs) : true, mountedHarness, !!config.cloudflare);
+
+  const command = (selected: HarnessDescriptor, args: string[]) => {
+    let passthrough = args;
+    let remoteArgs: string[] = [];
+    if (selected.remoteControl) {
+      const remoteOff = args.includes('--no-remote');
+      passthrough = args.filter(a => a !== '--no-remote');
+      if (config.remote_control && !remoteOff && !passthrough.includes('--remote-control')) {
+        remoteArgs = selected.remoteControl(name);
+      }
+    }
+    return [selected.binary, ...selected.autoApproveArgs, ...remoteArgs, ...passthrough];
+  };
+  if (direct) {
+    if (isOneShot(harness!, harnessArgs)) dockerArgs.splice(1, 0, '-i');
+    dockerArgs.push(...command(harness!, harnessArgs));
+  } else {
+    const entries = candidates.map(h => ({
+      name: h.name, label: h.displayName,
+      command: available.includes(h) ? command(h, []) : null,
+    }));
+    const launcher = {
+      app: name, entries,
+      animation: process.env.STRUCTURE_ANIMATION === 'on' ||
+        (process.env.STRUCTURE_ANIMATION !== 'off' && !process.env.SSH_CONNECTION && !process.env.SSH_TTY),
+      initial: harness && available.includes(harness) ? command(harness, harnessArgs) : null,
+    };
+    // Docker's init reaps orphaned descendants of harnesses between switches.
+    dockerArgs.splice(1, 0, '--init', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`);
+    dockerArgs.push('node', '/usr/local/lib/structure/launcher.mjs');
+  }
+  printMountInfo(name, libs, hostPort, false, direct ? harness!.displayName : 'harness launcher');
+
+  const dockerPath = await findDocker();
+  runDocker(dockerPath, dockerArgs);
+}
+
+// Batch commands retain their exit status and work without an allocated TTY.
+export function isOneShot(harness: HarnessDescriptor, args: string[]): boolean {
+  if (args.some(a => ['--help', '-h', '--version', '-v'].includes(a))) return true;
+  if (harness.name === 'claude') return args.some(a => a === '-p' || a === '--print' || a.startsWith('--print='));
+  if (harness.name === 'codex') return ['exec', 'e', 'review', 'login', 'logout'].includes(args[0]);
+  return ['run', 'auth', 'providers', 'models', 'stats', 'export'].includes(args[0]);
+}

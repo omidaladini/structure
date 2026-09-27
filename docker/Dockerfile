@@ -26,6 +26,9 @@ RUN corepack enable && corepack prepare pnpm@latest --activate
 # Install Claude Code
 RUN npm install -g @anthropic-ai/claude-code
 
+# Keep additional harnesses in a separate layer to preserve the Claude cache.
+RUN npm install -g @openai/codex opencode-ai@latest
+
 # Create non-root user with sudo access
 RUN addgroup -S dev && adduser -S dev -G dev \
     && echo "dev ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
@@ -38,7 +41,13 @@ RUN mkdir -p /run/postgresql && chown dev:dev /run/postgresql
 WORKDIR /app
 RUN chown -R dev:dev /app
 
+# Install the same pinned terminal-only Zellij on Alpine and Debian.
+COPY install-zellij.mjs /tmp/install-zellij.mjs
+RUN node /tmp/install-zellij.mjs && rm /tmp/install-zellij.mjs
+
 # Copy entrypoint
+COPY launcher.mjs menu.mjs terminal.mjs visuals.mjs scene.mjs all.mjs zellij.kdl structure-ui.wasm /usr/local/lib/structure/
+COPY --chown=dev:dev zellij-cache/ /home/dev/.cache/zellij/
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

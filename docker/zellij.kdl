@@ -1,0 +1,92 @@
+// This config belongs only to Structure's inner session.
+default_mode "locked"
+on_force_close "quit"
+session_serialization false
+show_startup_tips false
+show_release_notes false
+simplified_ui false
+pane_frames true
+// Zellij 0.45 defaults to title lines; explicitly request a complete box.
+pane_frame_style "full"
+ui {
+    pane_frames {
+        rounded_corners true
+    }
+}
+mouse_mode true
+support_kitty_keyboard_protocol false
+theme "structure-purple"
+keybinds clear-defaults=true {
+    locked {
+        bind "Ctrl y" { SwitchToMode "tab"; }
+    }
+    tab {
+        bind "1" { GoToTab 1; SwitchToMode "locked"; }
+        bind "2" { GoToTab 2; SwitchToMode "locked"; }
+        bind "3" { GoToTab 3; SwitchToMode "locked"; }
+        bind "Left" { GoToPreviousTab; SwitchToMode "locked"; }
+        bind "Right" { GoToNextTab; SwitchToMode "locked"; }
+        bind "q" { Quit; }
+        bind "Esc" "Enter" "Ctrl y" { SwitchToMode "locked"; }
+    }
+}
+themes {
+    structure-purple {
+        text_unselected {
+            base 221 214 240
+            background 25 18 38
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        text_selected {
+            base 245 240 255
+            background 71 43 104
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        ribbon_unselected {
+            base 198 181 224
+            background 43 29 62
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        ribbon_selected {
+            base 25 18 38
+            background 192 132 252
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        frame_unselected {
+            base 147 101 193
+            background 25 18 38
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        frame_selected {
+            base 192 132 252
+            background 25 18 38
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+        frame_highlight {
+            base 224 184 255
+            background 25 18 38
+            emphasis_0 224 184 255
+            emphasis_1 245 240 255
+            emphasis_2 192 132 252
+            emphasis_3 216 160 224
+        }
+    }
+}

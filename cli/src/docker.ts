@@ -2,7 +2,7 @@ import { readFile, writeFile, access, mkdir } from 'fs/promises';
 import { dirname, join } from 'path';
 import { spawn, execSync } from 'child_process';
 import { homedir, tmpdir } from 'os';
-import { STRUCTURE_HOME } from './config.js';
+import type { HarnessDescriptor } from './harness.js';
 
 // On Linux, return `-e HOST_UID=... -e HOST_GID=...` so the container entrypoint
 // can remap its `dev` user to the invoking host user, keeping bind-mounted files
@@ -110,19 +110,18 @@ export async function collectLibs(appConfig: StructureConfig, libsDir: string): 
   return libs;
 }
 
-export async function ensureAppDirs(appDir: string): Promise<void> {
+export async function ensureAppDirs(appDir: string, harness?: HarnessDescriptor): Promise<void> {
   await mkdir(join(appDir, 'db'), { recursive: true });
-  await mkdir(join(appDir, '.claude'), { recursive: true });
+  for (const dir of harness?.perAppDirs ?? []) {
+    await mkdir(join(appDir, dir), { recursive: true });
+  }
 }
 
-// Verify the shared Claude files exist as regular files before Docker mounts
+// Verify the shared harness files exist as regular files before Docker mounts
 // them. If a mount source path is missing, the Docker daemon (root) silently
 // creates it as a root-owned *directory* on the host, which then breaks every
 // future run. Fail early with an actionable message instead.
-export async function ensureClaudeSharedFiles(): Promise<void> {
-  const settings = join(STRUCTURE_HOME, 'claude', 'settings.json');
-  const credentials = join(STRUCTURE_HOME, 'claude', '.credentials.json');
-
+export async function ensureHarnessSharedFiles(harness: HarnessDescriptor): Promise<void> {
   const checkFile = async (path: string, hint: string) => {
     let stat;
     try {
@@ -135,13 +134,13 @@ export async function ensureClaudeSharedFiles(): Promise<void> {
     if (!stat.isFile()) {
       console.error(`Error: ${path} is not a regular file (found a ${stat.isDirectory() ? 'directory' : 'special file'}).`);
       console.error('This usually means Docker auto-created it as a root-owned directory.');
-      console.error(`Remove it and re-run setup:  sudo rm -rf "${path}" && ./structure setup`);
+      console.error(`Move the invalid path aside, then follow the setup instruction below.`);
+      console.error(hint);
       process.exit(1);
     }
   };
 
-  await checkFile(settings, 'Run: ./structure setup');
-  await checkFile(credentials, 'Claude is not authenticated. Run: ./structure setup');
+  for (const file of harness.requiredSharedFiles()) await checkFile(file.path, file.hint);
 }
 
 export interface WorkspaceFiles {
@@ -188,7 +187,9 @@ export function buildDockerArgs(
   workspaceFiles: WorkspaceFiles,
   hostPort: number,
   dockerImage: string,
-  interactive: boolean = true
+  interactive: boolean = true,
+  harness?: HarnessDescriptor,
+  loopbackOnly: boolean = false
 ): string[] {
   const args = [
     'run',
@@ -202,7 +203,7 @@ export function buildDockerArgs(
   args.push(
     '--name', `structure-${appName}`,
     // Port mapping: container 3000 -> host port
-    '-p', `${hostPort}:3000`,
+    '-p', `${loopbackOnly ? '127.0.0.1:' : ''}${hostPort}:3000`,
   );
 
   // On Linux, tell the container to remap its `dev` user to the host UID/GID so
@@ -210,30 +211,15 @@ export function buildDockerArgs(
   // user. macOS Docker Desktop maps ownership automatically, so we skip it there.
   args.push(...hostUserEnv());
 
-  args.push(
-    // Pass host port so Claude knows the URL
-    '-e', `HOST_PORT=${hostPort}`,
-    // Tell Claude Code it's in a sandbox (skips trust/confirmation prompts)
-    '-e', 'CLAUDE_CODE_SANDBOXED=1',
-    // Per-app Claude state (history, sessions, memory)
-    '-v', `${join(appDir, '.claude')}:/home/dev/.claude:rw`,
-    '-v', `${STRUCTURE_HOME}/claude.json:/home/dev/.claude.json:rw`,
-    // Shared OAuth credentials mounted read-WRITE, directly over the per-app
-    // .claude dir. This is intentional: Claude refreshes the OAuth access token
-    // in place, and an in-session /login rewrites this file. Mounting it rw means
-    // those refreshes flow back to the shared file, so every app stays logged in
-    // with one live credential instead of each container re-authenticating from a
-    // stale read-only copy. The file mount layers on top of the .claude dir mount
-    // above; Docker applies it after, so it wins for this one path.
-    '-v', `${STRUCTURE_HOME}/claude/.credentials.json:/home/dev/.claude/.credentials.json:rw`,
-    // Settings are still staged read-only and copied in by the entrypoint (we
-    // don't want per-container settings edits leaking back to the shared file).
-    '-v', `${STRUCTURE_HOME}/claude/settings.json:/structure-staging/settings.json:ro`
-  );
-
-  // Pass through API key if set (alternative to OAuth)
-  if (process.env.ANTHROPIC_API_KEY) {
-    args.push('-e', `ANTHROPIC_API_KEY=${process.env.ANTHROPIC_API_KEY}`);
+  args.push('-e', `HOST_PORT=${hostPort}`);
+  if (harness) {
+    const ctx = { appName, appDir, hostPort };
+    args.push(...harness.containerEnv(ctx));
+    for (const m of harness.mounts(ctx)) args.push('-v', `${m.hostPath}:${m.containerPath}:${m.mode}`);
+    for (const ev of harness.apiKeyEnvVars) {
+      if (process.env[ev]) args.push('-e', `${ev}=${process.env[ev]}`);
+    }
+    if (harness.settingsTargetPath) args.push('-e', `STRUCTURE_SETTINGS_TARGET=${harness.settingsTargetPath}`);
   }
 
   // Mount app
@@ -277,8 +263,8 @@ export function buildDockerArgs(
   return args;
 }
 
-export function printMountInfo(appName: string, libs: MountedLib[], hostPort: number, isShell: boolean): void {
-  console.log(`Starting ${isShell ? 'shell' : 'Claude'} for app: ${appName}`);
+export function printMountInfo(appName: string, libs: MountedLib[], hostPort: number, isShell: boolean, harnessName = 'Claude'): void {
+  console.log(`Starting ${isShell ? 'shell' : harnessName} for app: ${appName}`);
   console.log(`Web server: http://localhost:${hostPort} (container:3000)`);
   const readLibs = libs.filter(l => l.mode === 'read').map(l => l.name);
   const writeLibs = libs.filter(l => l.mode === 'write').map(l => l.name);

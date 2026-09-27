@@ -1,3 +1,4 @@
+import { HARNESSES, seedHarnessFiles } from '../harness.js';
 import { mkdir, writeFile, access } from 'fs/promises';
 import { join } from 'path';
 import { createInterface } from 'readline';
@@ -22,17 +23,21 @@ async function prompt(question: string, defaultValue?: string): Promise<string> 
 export async function init(): Promise<void> {
   const configPath = join(STRUCTURE_HOME, 'config.yaml');
 
-  // Check if already initialized
+  let configured = false;
   try {
     await access(configPath);
+    configured = true;
+  } catch {
+    // Config doesn't exist, continue with setup.
+  }
+  if (configured) {
     console.log('~/.structure/config.yaml already exists.');
     const answer = await prompt('Reconfigure? (y/N)', 'n');
     if (answer.toLowerCase() !== 'y') {
-      console.log('Keeping existing configuration.');
+      for (const harness of Object.values(HARNESSES)) await seedHarnessFiles(harness);
+      console.log('Keeping existing configuration; ensured harness defaults exist.');
       return;
     }
-  } catch {
-    // Config doesn't exist, continue with setup
   }
 
   console.log('Setting up ~/.structure/\n');
@@ -48,7 +53,7 @@ export async function init(): Promise<void> {
 
   // Create directories
   await mkdir(STRUCTURE_HOME, { recursive: true });
-  await mkdir(join(STRUCTURE_HOME, 'claude'), { recursive: true });
+  for (const harness of Object.values(HARNESSES)) await seedHarnessFiles(harness);
 
   // Create apps and libs directories if they don't exist
   await mkdir(appsDir, { recursive: true });
@@ -83,33 +88,15 @@ ngrok:
     );
   }
 
-  // Create Claude settings with bypassPermissions (covers subagents too)
-  const claudeSettingsPath = join(STRUCTURE_HOME, 'claude', 'settings.json');
-  try {
-    await access(claudeSettingsPath);
-  } catch {
-    await writeFile(claudeSettingsPath, JSON.stringify({
-      permissions: { defaultMode: 'bypassPermissions' }
-    }, null, 2));
-  }
-
-  // Create empty .claude.json if it doesn't exist
-  const claudeJsonPath = join(STRUCTURE_HOME, 'claude.json');
-  try {
-    await access(claudeJsonPath);
-  } catch {
-    await writeFile(claudeJsonPath, '{}');
-  }
-
   console.log('\nCreated:');
   console.log(`  ~/.structure/config.yaml`);
   console.log(`  ~/.structure/secrets.yaml.example`);
-  console.log(`  ~/.structure/claude/`);
+  for (const harness of Object.values(HARNESSES)) console.log(`  ~/.structure/${harness.sharedDirName}/`);
   console.log(`  ${appsDir}/`);
   console.log(`  ${libsDir}/`);
   console.log('\nNext steps:');
   console.log('  1. Copy ~/.structure/secrets.yaml.example to ~/.structure/secrets.yaml');
   console.log('  2. Fill in your ngrok credentials in secrets.yaml');
-  console.log('  3. Run: ./structure setup (to configure Claude auth)');
+  console.log('  3. Run: ./structure setup --harness <claude|codex|opencode> (to sign in)');
   console.log('  4. Run: ./structure new <app-name> (to create your first app)');
 }

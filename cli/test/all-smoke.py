@@ -1,0 +1,157 @@
+"""Real Zellij + PTY, synthetic harnesses, no credentials or network access."""
+import errno
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import termios
+import time
+
+
+def check_image(image):
+    names = ['claude', 'codex', 'opencode']
+    entries = []
+    for name, label in zip(names, ['Claude', 'Codex', 'OpenCode']):
+        script = f"echo $$ > /tmp/{name}.pid; pwd > /tmp/{name}.cwd; echo {name}_READY; exec sleep 300"
+        entries.append({'name': name, 'label': label, 'command': ['sh', '-c', script]})
+    config = {'app': 'all-test', 'initial': None, 'entries': entries}
+    container = 'structure-all-test-' + str(os.getpid())
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp('docker', ['docker', 'run', '--rm', '--network', 'none', '--init', '-it', '--name', container,
+            '-e', 'TERM=xterm-256color', '-e', 'ZELLIJ=0', '-e', 'ZELLIJ_SESSION_NAME=outer-do-not-touch',
+            '-e', 'STRUCTURE_LAUNCHER_CONFIG=' + json.dumps(config), image,
+            'node', '/usr/local/lib/structure/launcher.mjs'])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
+    output = b''
+    def drain(timeout=0.1):
+        nonlocal output
+        if select.select([fd], [], [], timeout)[0]:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    chunk = b''
+                else:
+                    raise
+            if b'\x1b[6n' in chunk:
+                os.write(fd, b'\x1b[1;1R')
+            output += chunk
+    def expect(text, timeout=30):
+        nonlocal output
+        end = time.monotonic() + timeout
+        while text.encode() not in output:
+            if time.monotonic() > end:
+                raise AssertionError('Waiting for ' + text + '\n' + output[-16000:].decode(errors='replace'))
+            drain()
+        output = output.split(text.encode(), 1)[1]
+    def inside(script, check=True):
+        result = subprocess.run(['docker', 'exec', '--user', 'dev', container, 'sh', '-c', script], capture_output=True, text=True, timeout=10)
+        if check:
+            assert result.returncode == 0, result.stderr + result.stdout
+        return result
+    def eventually(script, timeout=20):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            drain()
+            result = inside(script, check=False)
+            if result.returncode == 0:
+                return result.stdout
+        raise AssertionError('Container check failed: ' + script + '\n' + output[-16000:].decode(errors='replace'))
+    try:
+        expect('SELECT YOUR HARNESS')
+        assert inside('codex --version').stdout.startswith('codex-cli ')
+        pg_start = inside("psql -d postgres -Atc 'select pg_postmaster_start_time()'").stdout
+        inside('sleep 300 >/dev/null 2>&1 & echo $! > /tmp/app-service.pid')
+        os.write(fd, b'4')
+        expect('Opening zellij')
+        eventually('test -f /tmp/claude.pid && test -f /tmp/codex.pid && test -f /tmp/opencode.pid')
+        pids = inside('cat /tmp/claude.pid /tmp/codex.pid /tmp/opencode.pid').stdout.split()
+        for name in names:
+            assert inside(f'cat /tmp/{name}.cwd').stdout.strip() == '/app'
+        zellij = 'set -- /tmp/structure-all-*/sockets; export ZELLIJ_SOCKET_DIR="$1"; unset ZELLIJ ZELLIJ_SESSION_NAME; '
+        tabs = json.loads(inside(zellij + 'zellij action list-tabs --json --state').stdout)
+        assert [tab['name'] for tab in tabs] == ['Claude', 'Codex', 'OpenCode'], tabs
+        panes = json.loads(inside(zellij + 'zellij action list-panes --json').stdout)
+        terminals = [pane for pane in panes if not pane['is_plugin']]
+        assert len(terminals) == 3
+        assert all(p['pane_x'] == 1 and p['pane_columns'] == 118 and p['pane_y'] == 4 and p['pane_rows'] == 23 for p in terminals), terminals
+        # Inset geometry must survive a smaller terminal; only the visible tab resizes.
+        output = b''
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
+        eventually(zellij + "zellij action list-panes --json | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(p=>!p.is_plugin&&p.tab_name===\"Claude\"&&p.pane_x===1&&p.pane_columns===78&&p.pane_y===4&&p.pane_rows===17)?0:1))'")
+        # Check the actual terminal output, not just the KDL: a complete purple box.
+        end = time.monotonic() + 10
+        while not all(marker in output for marker in ['╭'.encode(), '╮'.encode(), '╰'.encode(), '╯'.encode(), b'38;2;192;132;252']):
+            assert time.monotonic() < end, 'Purple rounded workspace frame was not rendered'
+            drain()
+        # Click the rendered Codex tab while the keyboard is in locked mode.
+        labels = []
+        end = time.monotonic() + 10
+        while not labels:
+            rows = re.findall(rb'\x1b\[(\d+);(\d+)H(.*?)(?=\x1b\[\d+;\d+H)', output, re.S)
+            labels = []
+            for y, x, row in rows:
+                row = re.sub(rb'\x1b\][^\x07]*?(?:\x07|\x1b\\)', b'', row)
+                row = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', row)
+                text = row.decode(errors='replace')
+                if 'Claude' in text and 'Codex' in text:
+                    labels.append((int(y), int(x), text))
+            if not labels:
+                assert time.monotonic() < end, 'Could not locate rendered tab bar\n' + output[-24000:].decode(errors='replace')
+                drain()
+        tab_row, tab_column, tab_text = labels[-1]
+        assert tab_row == 3, (tab_row, tab_text)
+        column = tab_column + tab_text.index('Codex') + 1
+        click_row = tab_row - 1  # The top padding of a tab is clickable too.
+        os.write(fd, f'\x1b[<0;{column};{click_row}M\x1b[<0;{column};{click_row}m'.encode())
+        eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Codex\"&&x.active)?0:1))'")
+        # Return with the mouse so the following keyboard check must switch again.
+        column = tab_column + tab_text.index('Claude') + 1
+        click_row = tab_row + 1  # Likewise for the bottom padding.
+        os.write(fd, f'\x1b[<0;{column};{click_row}M\x1b[<0;{column};{click_row}m'.encode())
+        eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Claude\"&&x.active)?0:1))'")
+        os.write(fd, b'\x19')
+        drain(0.2)
+        os.write(fd, b'2')
+        eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>{const t=JSON.parse(s);process.exit(t.some(x=>x.name===\"Codex\"&&x.active)?0:1)})'")
+        # Exiting one harness leaves the held tab and the other processes intact.
+        inside('kill "$(cat /tmp/claude.pid)"')
+        inside('kill -0 "$(cat /tmp/codex.pid)" && kill -0 "$(cat /tmp/opencode.pid)"')
+        output = b''
+        os.write(fd, b'\x19q')
+        expect('SELECT YOUR HARNESS')
+        eventually('for p in ' + ' '.join(pids) + '; do test ! -d /proc/$p || exit 1; done')
+        inside('kill -0 "$(cat /tmp/app-service.pid)"')
+        assert inside("psql -d postgres -Atc 'select pg_postmaster_start_time()'").stdout == pg_start
+        inside('test -z "$(find /tmp -maxdepth 1 -type d -name "structure-all-*")"')
+        # All can be entered again; it never reattaches to an old daemon.
+        inside('rm /tmp/claude.pid /tmp/codex.pid /tmp/opencode.pid')
+        os.write(fd, b'all\n')
+        expect('Opening zellij')
+        eventually('test -f /tmp/claude.pid && test -f /tmp/codex.pid && test -f /tmp/opencode.pid')
+        output = b''
+        os.write(fd, b'\x19q')
+        expect('SELECT YOUR HARNESS')
+        os.write(fd, b'0')
+        expect('Tucking the container in')
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            drain()
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                assert os.waitstatus_to_exitcode(status) == 0
+                break
+        else:
+            raise AssertionError('Container did not exit')
+        print(image + ': Codex executable, one-cell margins, larger tabs, resize, purple rounded frame, three named concurrent tabs, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
+    finally:
+        subprocess.run(['docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        os.close(fd)
+
+for image in ['structure:latest', 'structure:debian']:
+    check_image(image)

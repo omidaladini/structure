@@ -1,0 +1,248 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, readlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import ts from 'typescript';
+
+const repo = resolve(import.meta.dirname, '../..');
+const loader = join(repo, 'cli/node_modules/tsx/dist/loader.mjs');
+
+// Capture the actual command passed to spawn, including remote-control flags.
+// Importing after syncBuiltinESMExports gives both implementations the same mock.
+const runner = `
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { EventEmitter } from 'node:events';
+const OriginalDate = Date;
+globalThis.Date = class extends OriginalDate {
+  constructor(...args) { super(...(args.length ? args : ['2026-09-08T12:34:00Z'])); }
+};
+cp.spawn = (binary, args) => {
+  console.log('ARGV:' + JSON.stringify(args));
+  const child = new EventEmitter();
+  queueMicrotask(() => child.emit('close', Number(process.env.TEST_EXIT ?? 0)));
+  return child;
+};
+cp.execSync = (cmd) => { if (cmd.includes('--version')) return ''; throw new Error('No running test container'); };
+syncBuiltinESMExports();
+const module = await import(process.env.TEST_MODULE);
+const args = JSON.parse(process.env.TEST_ARGS ?? '[]');
+if (process.env.TEST_EXPORT === 'setup') {
+  const { HARNESSES } = await import(process.env.TEST_HARNESSES);
+  await module.setup(HARNESSES[process.env.TEST_HARNESS], process.env.TEST_APP);
+} else await module[process.env.TEST_EXPORT]('sample', ...args);
+`;
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), 'structure-harness-test-'));
+  await mkdir(join(root, 'apps/sample'), { recursive: true });
+  await mkdir(join(root, 'libs/shared'), { recursive: true });
+  await mkdir(join(root, 'tmp-custom'));
+  await writeFile(join(root, 'apps/sample/run.sh'), '#!/bin/sh\necho test\n');
+  await writeFile(join(root, 'apps/sample/.structure'), JSON.stringify({libs:{shared:'read'}, image:'structure:debian'}));
+  for (const name of ['claude', 'codex', 'opencode']) await mkdir(join(root, name));
+  for (const file of ['claude.json', 'claude/settings.json', 'claude/.credentials.json', 'codex/auth.json', 'opencode/auth.json', 'opencode/opencode.json']) {
+    await writeFile(join(root, file), '{}');
+  }
+  await mkdir(join(root, 'codex/apps/sample'), {recursive:true});
+  await writeFile(join(root, 'codex/apps/sample/auth.json'), '{}');
+  await writeFile(join(root, 'codex/apps/sample/config.toml'), 'cli_auth_credentials_store = "file"\n');
+  await writeFile(join(root, 'runner.mjs'), runner);
+  return root;
+}
+async function config(root, remote = true) {
+  await writeFile(join(root, 'config.yaml'), `apps_dir: ${root}/apps\nlibs_dir: ${root}/libs\nremote_control: ${remote}\n`);
+}
+function capture(root, module, name, args = [], extra = {}) {
+  const result = spawnSync(process.execPath, ['--import', loader, join(root, 'runner.mjs')], {
+    encoding: 'utf8',
+    env: {...process.env, STRUCTURE_HOME: root, TZ:'UTC', TMPDIR:'/tmp',
+      ANTHROPIC_API_KEY:'test-anthropic-key', OPENAI_API_KEY:'test-openai-key',
+      TEST_MODULE:module, TEST_EXPORT:name, TEST_ARGS:JSON.stringify(args),
+      TEST_HARNESSES:join(repo, 'cli/src/harness.ts'), ...extra},
+  });
+  const line = result.stdout.split('\n').find(l => l.startsWith('ARGV:'));
+  return {...result, argv: line ? JSON.parse(line.slice(5)) : undefined};
+}
+
+test('Claude --once preserves baseline argv apart from batch TTY allocation', async () => {
+  const root = await fixture();
+  try {
+    const baseline = join(root, 'baseline');
+    await mkdir(join(baseline, 'commands'), {recursive:true});
+    await writeFile(join(baseline, 'package.json'), '{"type":"module"}');
+    for (const file of ['config', 'docker', 'commands/claude']) {
+      const source = execFileSync('git', ['show', `0f39a0d:cli/src/${file}.ts`], {cwd:repo, encoding:'utf8'});
+      const output = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.ESNext}}).outputText;
+      await writeFile(join(baseline, file + '.js'), output);
+    }
+    for (const remote of [true, false]) {
+      await config(root, remote);
+      for (const args of [[], ['--resume'], ['--no-remote', '-p', 'hello'], ['--remote-control', 'chosen']]) {
+        for (const env of [{}, {TMPDIR:join(root, 'tmp-custom') + '/', ANTHROPIC_API_KEY:''}]) {
+          const before = capture(root, join(baseline, 'commands/claude.js'), 'claudeApp', [args], env);
+          const after = capture(root, join(repo, 'cli/src/commands/claude.ts'), 'claudeApp', [['--once', ...args]], env);
+          if (args.includes('-p')) { before.argv = before.argv.filter(a => a !== '-it'); before.argv.splice(1, 0, '-i'); }
+          assert.equal(before.status, 0, before.stderr);
+          assert.equal(after.status, 0, after.stderr);
+          assert(before.argv);
+          assert.deepEqual(after.argv, before.argv);
+        }
+      }
+    }
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('new harness launches isolate mounts, preserve passthrough, and omit remote injection', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    for (const [name, flag, authPath] of [
+      ['codex', '--dangerously-bypass-approvals-and-sandbox', '/home/dev/.codex/auth.json'],
+      ['opencode', '--auto', '/home/dev/.local/share/opencode/auth.json'],
+    ]) {
+      const result = capture(root, join(repo, `cli/src/commands/${name}.ts`), name + 'App', [['--no-remote', '--version']]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.argv.slice(-4), [name, flag, '--no-remote', '--version']);
+      assert(result.argv.includes(name === 'codex' ? `${root}/codex/apps/sample:/home/dev/.codex:rw` : `${root}/${name}/auth.json:${authPath}:rw`));
+      if (name === 'codex') assert(!result.argv.some(a => a.includes('/auth.json:')));
+      assert(!result.argv.some(a => a.includes('.claude') || a.includes('CLAUDE_CODE') || a === '--remote-control'));
+    }
+    for (const [name, args] of [['shell', []], ['run', []], ['exec', ['echo hello']]]) {
+      const result = capture(root, join(repo, `cli/src/commands/${name}.ts`), name + 'App', args);
+      assert.equal(result.status, 0, result.stderr);
+      assert(!result.argv.some(a => /auth.json|credentials.json|\.claude|OPENAI_API_KEY|ANTHROPIC_API_KEY/.test(a)));
+    }
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('setup selects login and shared mounts, verifies files, and preserves failure status', async () => {
+  const root = await fixture();
+  try {
+    for (const [name, login] of [['claude', ['claude','auth','login']], ['codex', ['codex','login','--device-auth']], ['opencode', ['opencode','auth','login']]]) {
+      const result = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:name, ...(name === 'codex' ? {TEST_APP:'sample'} : {})});
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(result.argv.slice(-login.length), login);
+      assert(result.argv.some(a => a.startsWith(`${root}/${name}${name === 'codex' ? '/apps/sample' : ''}:`) && a.endsWith(':rw')));
+    }
+    await rm(join(root, 'codex/apps/sample/config.toml'));
+    const seeded = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_APP:'sample', TEST_HARNESS:'codex'});
+    assert.equal(seeded.status, 0, seeded.stderr);
+    assert.match(await readFile(join(root, 'codex/apps/sample/config.toml'), 'utf8'), /cli_auth_credentials_store = "file"/);
+    await writeFile(join(root, 'codex/apps/sample/config.toml'), '# keep my settings\n');
+    const preserved = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_APP:'sample', TEST_HARNESS:'codex'});
+    assert.equal(preserved.status, 0, preserved.stderr);
+    assert.equal(await readFile(join(root, 'codex/apps/sample/config.toml'), 'utf8'), '# keep my settings\n');
+    const failed = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_APP:'sample', TEST_HARNESS:'codex', TEST_EXIT:'7'});
+    assert.equal(failed.status, 7);
+    await config(root);
+    await rm(join(root, 'codex/apps/sample/auth.json'));
+    const missing = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
+    assert.equal(missing.status, 1);
+    assert.equal(missing.argv, undefined);
+    assert.match(missing.stderr, /setup --harness codex/);
+    await mkdir(join(root, 'codex/apps/sample/auth.json'));
+    const directory = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
+    assert.equal(directory.status, 1);
+    assert.match(directory.stderr, /not a regular file/);
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('new app has one memory file and setup argument errors fail before Docker', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    const result = spawnSync(process.execPath, ['--import', loader, join(repo, 'cli/src/index.ts'), 'new', 'fresh'], {encoding:'utf8', env:{...process.env, STRUCTURE_HOME:root}});
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await readlink(join(root, 'apps/fresh/CLAUDE.md')), 'AGENTS.md');
+    assert.match(await readFile(join(root, 'apps/fresh/AGENTS.md'), 'utf8'), /# fresh/);
+    for (const args of [['--harness'], ['--harness', 'unknown'], ['--harness', 'toString'], ['--bogus']]) {
+      const result = spawnSync(process.execPath, ['--import', loader, join(repo, 'cli/src/index.ts'), 'setup', ...args], {encoding:'utf8', env:{...process.env, STRUCTURE_HOME:root}});
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Usage:|Unknown harness/);
+    }
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+
+test('interactive launches mount configured harnesses and return through the launcher', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    const result = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp', [['--model', 'example']]);
+    assert.equal(result.status, 0, result.stderr);
+    assert(result.argv.includes('--init'));
+    assert.deepEqual(result.argv.slice(-2), ['node', '/usr/local/lib/structure/launcher.mjs']);
+    const value = result.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG='));
+    const menu = JSON.parse(value.slice(value.indexOf('=') + 1));
+    assert.deepEqual(menu.initial, ['codex', '--dangerously-bypass-approvals-and-sandbox', '--model', 'example']);
+    assert.equal(menu.entries.filter(e => e.command).length, 3);
+    for (const name of ['claude', 'codex', 'opencode']) assert(result.argv.some(a => a.includes(root + '/' + name + '/')));
+    await rm(join(root, 'opencode/auth.json'));
+    const partial = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
+    assert.equal(partial.status, 0, partial.stderr);
+    const partialMenu = JSON.parse(partial.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG=')).split('=').slice(1).join('='));
+    assert.equal(partialMenu.entries.find(e => e.name === 'opencode').command, null);
+    assert(!partial.argv.some(a => a.includes('/opencode/auth.json:')));
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+
+test('Codex never falls back to shared auth and setup must reserve the app container', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    await writeFile(join(root, 'codex/auth.json'), '{"legacy":"must not be used"}');
+    const setup = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:'codex', TEST_APP:'sample'});
+    assert.equal(setup.status, 0, setup.stderr);
+    assert.equal(setup.argv[setup.argv.indexOf('--name') + 1], 'structure-sample');
+    assert(setup.argv.includes('CODEX_HOME=/home/dev/.codex'));
+    const unscoped = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:'codex'});
+    assert.notEqual(unscoped.status, 0);
+    assert.equal(unscoped.argv, undefined);
+    assert.match(unscoped.stderr, /independent login/);
+    for (const app of ['../sample', '/tmp/sample', '..', 'sample:bad']) {
+      const invalid = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:'codex', TEST_APP:app});
+      assert.notEqual(invalid.status, 0);
+      assert.equal(invalid.argv, undefined);
+    }
+    await rm(join(root, 'codex/apps/sample/auth.json'));
+    const launch = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
+    assert.equal(launch.status, 1);
+    assert.equal(launch.argv, undefined);
+    assert.match(launch.stderr, /setup --harness codex sample/);
+    // Use Claude to open the multi-harness menu when Codex has no app login.
+    const claude = capture(root, join(repo, 'cli/src/commands/claude.ts'), 'claudeApp');
+    assert.equal(claude.status, 0, claude.stderr);
+    const entries = JSON.parse(claude.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG=')).slice('STRUCTURE_LAUNCHER_CONFIG='.length)).entries;
+    assert.equal(entries.find(e => e.name === 'codex').command, null);
+    assert(!claude.argv.some(a => a.includes('/home/dev/.codex')));
+    assert.equal(await readFile(join(root, 'codex/auth.json'), 'utf8'), '{"legacy":"must not be used"}');
+    const other = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:'codex', TEST_APP:'other'});
+    assert(other.argv.includes(`${root}/codex/apps/other:/home/dev/.codex:rw`));
+    assert(!other.argv.some(a => a.includes('/apps/sample:')));
+    await assert.rejects(readFile(join(root, 'codex/apps/other/auth.json')), {code:'ENOENT'});
+  } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+
+test('launcher starts still over SSH, with explicit animation overrides', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    for (const [env, expected] of [
+      [{SSH_CONNECTION:'', SSH_TTY:'', STRUCTURE_ANIMATION:''},true],
+      [{SSH_CONNECTION:'client 123 server 22', SSH_TTY:'', STRUCTURE_ANIMATION:''},false],
+      [{SSH_CONNECTION:'', SSH_TTY:'/dev/pts/0', STRUCTURE_ANIMATION:''},false],
+      [{SSH_CONNECTION:'client 123 server 22', STRUCTURE_ANIMATION:'on'},true],
+      [{SSH_CONNECTION:'', SSH_TTY:'', STRUCTURE_ANIMATION:'off'},false],
+    ]) {
+      const result=capture(root, join(repo,'cli/src/commands/codex.ts'), 'codexApp', [], env);
+      assert.equal(result.status,0,result.stderr);
+      const value=result.argv.find(a=>a.startsWith('STRUCTURE_LAUNCHER_CONFIG='));
+      assert.equal(JSON.parse(value.slice(value.indexOf('=')+1)).animation,expected);
+    }
+  } finally { await rm(root,{recursive:true,force:true}); }
+});

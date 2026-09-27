@@ -1,4 +1,4 @@
-import { mkdir, writeFile, access } from 'fs/promises';
+import { mkdir, writeFile, access, symlink } from 'fs/promises';
 import { join } from 'path';
 import { loadConfig } from '../config.js';
 
@@ -119,9 +119,9 @@ dist/
 `
   );
 
-  // Create CLAUDE.md
+  // One brief for every harness, with Claude compatibility via a relative symlink.
   await writeFile(
-    join(appDir, 'CLAUDE.md'),
+    join(appDir, 'AGENTS.md'),
     `# ${name}
 
 ## Environment
@@ -205,7 +205,7 @@ via ngrok. You can control who is allowed in by creating a **\`traffic-policy.ym
 in this app directory. If that file exists, \`expose\` uses it; otherwise it falls
 back to basic auth (user \`admin\`).
 
-**You (Claude, in the container) can write this file** — it lives in the app dir.
+**You (in the container) can write this file** — it lives in the app dir.
 But it only takes effect when the **host** runs \`./structure expose ${name}\` (that
 starts/restarts ngrok and re-reads the policy). ngrok runs on the host, outside
 this container, so you cannot apply it yourself — after editing, tell the user to
@@ -311,6 +311,8 @@ Check \`.structure\` file for configured library access.
 `
   );
 
+  await symlink('AGENTS.md', join(appDir, 'CLAUDE.md'));
+
   console.log(`Created app: ${appDir}`);
   console.log(`  - .structure (permissions config)`);
   console.log(`  - .gitignore`);
@@ -320,5 +322,6 @@ Check \`.structure\` file for configured library access.
   console.log(`  - setup.sh (install dependencies)`);
   console.log(`  - run.sh (start the app)`);
   console.log(`  - db/ (PostgreSQL data, gitignored)`);
-  console.log(`  - CLAUDE.md (context for Claude)`);
+  console.log(`  - AGENTS.md (shared harness context)`);
+  console.log(`  - CLAUDE.md -> AGENTS.md`);
 }

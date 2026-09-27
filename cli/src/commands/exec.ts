@@ -33,7 +33,7 @@ export async function execApp(name: string, command: string): Promise<void> {
   const dockerArgs = buildDockerArgs(
     name, appDir, libs, config.libs_dir,
     workspaceFiles, hostPort, appConfig.image || config.docker_image,
-    false  // interactive = false
+    false, undefined, !!config.cloudflare
   );
 
   // Add the command to execute
