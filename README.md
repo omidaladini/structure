@@ -34,7 +34,12 @@ This builds Alpine (`structure:latest`) and Debian (`structure:debian`) images w
 
 This creates `~/.structure/` and asks for your apps/libs directories. Defaults to `~/.structure/apps` and `~/.structure/libs`.
 
-**3. Authenticate the harnesses you use:**
+**3. Sign in:**
+
+Codex and OpenCode can sign in directly in their tabs after `./structure start <app>`.
+Codex opens its native sign-in screen; OpenCode offers `/connect`. Credentials persist,
+so there is no setup/restart cycle for these harnesses. Claude still uses setup;
+the Codex and OpenCode setup commands below are optional:
 
 ```sh
 ./structure setup                     # Claude (default)
@@ -42,7 +47,7 @@ This creates `~/.structure/` and asks for your apps/libs directories. Defaults t
 ./structure setup --harness opencode
 ```
 
-Follow the login instructions in the terminal. Codex uses device-code login;
+Follow the login instructions in the terminal. The optional Codex setup command uses device-code login;
 open the displayed link in your host browser. Device-code login must be enabled
 for your account or workspace. See the [Codex authentication documentation](https://learn.chatgpt.com/docs/auth).
 
@@ -59,8 +64,8 @@ container before setup. `setup` can run before `init` and seeds missing settings
 without overwriting existing files.
 
 The launch commands pass through `ANTHROPIC_API_KEY` for Claude,
-`OPENAI_API_KEY` for Codex, and both for OpenCode. Required credential files are
-still checked before launch. Keep `cli_auth_credentials_store = "file"` in each
+`OPENAI_API_KEY` for Codex, and both for OpenCode. Codex and OpenCode can launch without credential files;
+their native flows create them in persistent directories. Claude still requires setup. Keep `cli_auth_credentials_store = "file"` in each
 app's Codex `config.toml`.
 
 ### Migrating an existing Codex container
@@ -168,13 +173,14 @@ All requires an interactive terminal.
 
 All uses the existing credential mounts: Codex authentication remains isolated per
 app container; Claude and OpenCode keep their existing shared authentication.
-A tab without credentials displays its host setup command. All three harnesses
-share the same working directory and files, so coordinate concurrent edits.
+Codex and OpenCode start even without credentials, so sign-in happens in their tabs.
+Claude retains its existing setup requirement. All three harnesses share the same working directory and files, so coordinate concurrent edits.
 
-Interactive sessions mount credentials for all configured harnesses at startup.
-Unconfigured harnesses show their setup command. Run setup on the host and restart
-the container before switching to a newly configured harness. Sessions do not
-transfer conversation history between harnesses.
+Interactive sessions always mount Codex's per-app home and OpenCode's shared data
+directory, including before first sign-in. Claude is mounted when configured.
+OpenCode's directory mount lets `/connect` create and atomically replace credentials;
+its data remains shared across app containers. Sessions do not transfer conversation
+history between different harnesses.
 
 One-shot commands such as `claude -p`, `codex exec`, and `opencode run` skip the
 menu, mount only their own credentials, and preserve the command's exit status.

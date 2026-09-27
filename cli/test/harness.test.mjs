@@ -102,14 +102,14 @@ test('new harness launches isolate mounts, preserve passthrough, and omit remote
   const root = await fixture();
   try {
     await config(root);
-    for (const [name, flag, authPath] of [
-      ['codex', '--dangerously-bypass-approvals-and-sandbox', '/home/dev/.codex/auth.json'],
-      ['opencode', '--auto', '/home/dev/.local/share/opencode/auth.json'],
+    for (const [name, flag] of [
+      ['codex', '--dangerously-bypass-approvals-and-sandbox'],
+      ['opencode', '--auto'],
     ]) {
       const result = capture(root, join(repo, `cli/src/commands/${name}.ts`), name + 'App', [['--no-remote', '--version']]);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(result.argv.slice(-4), [name, flag, '--no-remote', '--version']);
-      assert(result.argv.includes(name === 'codex' ? `${root}/codex/apps/sample:/home/dev/.codex:rw` : `${root}/${name}/auth.json:${authPath}:rw`));
+      assert(result.argv.includes(name === 'codex' ? `${root}/codex/apps/sample:/home/dev/.codex:rw` : `${root}/${name}:/home/dev/.local/share/opencode:rw`));
       if (name === 'codex') assert(!result.argv.some(a => a.includes('/auth.json:')));
       assert(!result.argv.some(a => a.includes('.claude') || a.includes('CLAUDE_CODE') || a === '--remote-control'));
     }
@@ -143,9 +143,9 @@ test('setup selects login and shared mounts, verifies files, and preserves failu
     await config(root);
     await rm(join(root, 'codex/apps/sample/auth.json'));
     const missing = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
-    assert.equal(missing.status, 1);
-    assert.equal(missing.argv, undefined);
-    assert.match(missing.stderr, /setup --harness codex/);
+    assert.equal(missing.status, 0, missing.stderr);
+    assert(missing.argv.includes(`${root}/codex/apps/sample:/home/dev/.codex:rw`));
+    await assert.rejects(readFile(join(root, 'codex/apps/sample/auth.json')), {code:'ENOENT'});
     await mkdir(join(root, 'codex/apps/sample/auth.json'));
     const directory = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
     assert.equal(directory.status, 1);
@@ -182,12 +182,14 @@ test('interactive launches mount configured harnesses and return through the lau
     const menu = JSON.parse(value.slice(value.indexOf('=') + 1));
     assert.deepEqual(menu.initial, ['codex', '--dangerously-bypass-approvals-and-sandbox', '--model', 'example']);
     assert.equal(menu.entries.filter(e => e.command).length, 3);
-    for (const name of ['claude', 'codex', 'opencode']) assert(result.argv.some(a => a.includes(root + '/' + name + '/')));
+    for (const name of ['claude', 'codex', 'opencode']) assert(result.argv.some(a => a.includes(root + '/' + name)));
     await rm(join(root, 'opencode/auth.json'));
     const partial = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
     assert.equal(partial.status, 0, partial.stderr);
     const partialMenu = JSON.parse(partial.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG=')).split('=').slice(1).join('='));
-    assert.equal(partialMenu.entries.find(e => e.name === 'opencode').command, null);
+    assert.deepEqual(partialMenu.entries.find(e => e.name === 'opencode').command, ['opencode', '--auto']);
+    assert(partial.argv.includes(`${root}/opencode:/home/dev/.local/share/opencode:rw`));
+    await assert.rejects(readFile(join(root, 'opencode/auth.json')), {code:'ENOENT'});
     assert(!partial.argv.some(a => a.includes('/opencode/auth.json:')));
   } finally { await rm(root, {recursive:true, force:true}); }
 });
@@ -213,15 +215,16 @@ test('Codex never falls back to shared auth and setup must reserve the app conta
     }
     await rm(join(root, 'codex/apps/sample/auth.json'));
     const launch = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp');
-    assert.equal(launch.status, 1);
-    assert.equal(launch.argv, undefined);
-    assert.match(launch.stderr, /setup --harness codex sample/);
+    assert.equal(launch.status, 0, launch.stderr);
+    assert(launch.argv.includes(`${root}/codex/apps/sample:/home/dev/.codex:rw`));
+    assert(!launch.argv.includes(`${root}/codex:/home/dev/.codex:rw`));
+    await assert.rejects(readFile(join(root, 'codex/apps/sample/auth.json')), {code:'ENOENT'});
     // Use Claude to open the multi-harness menu when Codex has no app login.
     const claude = capture(root, join(repo, 'cli/src/commands/claude.ts'), 'claudeApp');
     assert.equal(claude.status, 0, claude.stderr);
     const entries = JSON.parse(claude.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG=')).slice('STRUCTURE_LAUNCHER_CONFIG='.length)).entries;
-    assert.equal(entries.find(e => e.name === 'codex').command, null);
-    assert(!claude.argv.some(a => a.includes('/home/dev/.codex')));
+    assert.deepEqual(entries.find(e => e.name === 'codex').command, ['codex', '--dangerously-bypass-approvals-and-sandbox']);
+    assert(claude.argv.includes(`${root}/codex/apps/sample:/home/dev/.codex:rw`));
     assert.equal(await readFile(join(root, 'codex/auth.json'), 'utf8'), '{"legacy":"must not be used"}');
     const other = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_HARNESS:'codex', TEST_APP:'other'});
     assert(other.argv.includes(`${root}/codex/apps/other:/home/dev/.codex:rw`));
@@ -248,4 +251,29 @@ test('launcher starts still over SSH, with explicit animation overrides', async 
       assert.equal(JSON.parse(value.slice(value.indexOf('=')+1)).animation,expected);
     }
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+
+test('fresh Codex and OpenCode homes launch without host setup, including native login commands', async () => {
+  const root = await fixture();
+  try {
+    await config(root);
+    await rm(join(root, 'codex/apps'), {recursive:true});
+    await rm(join(root, 'opencode'), {recursive:true});
+    for (const name of ['codex', 'opencode']) {
+      for (const args of [[], name === 'codex' ? ['login', '--device-auth'] : ['auth', 'login']]) {
+        const result = capture(root, join(repo, `cli/src/commands/${name}.ts`), name + 'App', [args], {OPENAI_API_KEY:'', ANTHROPIC_API_KEY:''});
+        assert.equal(result.status, 0, result.stderr);
+        const expected = name === 'codex' ? `${root}/codex/apps/sample:/home/dev/.codex:rw` : `${root}/opencode:/home/dev/.local/share/opencode:rw`;
+        assert(result.argv.includes(expected));
+        assert(!result.argv.some(a => a.includes('/auth.json:')));
+        if (!args.length) {
+          const menu = JSON.parse(result.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG=')).slice('STRUCTURE_LAUNCHER_CONFIG='.length));
+          assert(menu.entries.find(e => e.name === name).command);
+        }
+      }
+    }
+    await assert.rejects(readFile(join(root, 'codex/apps/sample/auth.json')), {code:'ENOENT'});
+    await assert.rejects(readFile(join(root, 'opencode/auth.json')), {code:'ENOENT'});
+  } finally { await rm(root, {recursive:true, force:true}); }
 });

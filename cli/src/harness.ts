@@ -4,7 +4,7 @@ import { STRUCTURE_HOME } from './config.js';
 
 export interface HarnessContext { appName: string; appDir: string; hostPort: number; }
 export interface HarnessMount { hostPath: string; containerPath: string; mode: 'ro' | 'rw'; }
-export interface SharedFile { path: string; hint: string; }
+export interface SharedFile { path: string; hint: string; optionalAtLaunch?: boolean; }
 export interface HarnessDescriptor {
   name: string;
   displayName: string;
@@ -90,7 +90,8 @@ export const HARNESSES: Record<string, HarnessDescriptor> = {
     sharedDirName: 'opencode', memoryFile: 'AGENTS.md', perAppDirs: [],
     containerEnv: () => [],
     mounts: () => [
-      mount(shared('opencode', 'auth.json'), '/home/dev/.local/share/opencode/auth.json'),
+      // Native /connect creates and atomically replaces auth.json. Mount its parent.
+      mount(shared('opencode', ''), '/home/dev/.local/share/opencode'),
       mount(shared('opencode', 'opencode.json'), '/home/dev/.config/opencode/opencode.json', 'ro'),
     ],
     apiKeyEnvVars: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY'],
@@ -100,7 +101,7 @@ export const HARNESSES: Record<string, HarnessDescriptor> = {
       mount(shared('opencode', 'opencode.json'), '/home/dev/.config/opencode/opencode.json', 'ro'),
     ],
     defaults: () => [{ path: shared('opencode', 'opencode.json'), content: '{}\n' }],
-    requiredSharedFiles: () => [required('opencode', 'opencode.json'), required('opencode', 'auth.json')],
+    requiredSharedFiles: () => [required('opencode', 'opencode.json'), {...required('opencode', 'auth.json'), optionalAtLaunch: true}],
   },
 };
 
@@ -122,6 +123,7 @@ export function harnessForApp(harness: HarnessDescriptor, appName: string): Harn
     defaults: () => [{ path: join(home, 'config.toml'), content: 'cli_auth_credentials_store = "file"\n' }],
     requiredSharedFiles: () => ['config.toml', 'auth.json'].map(file => ({
       path: join(home, file),
+      optionalAtLaunch: file === 'auth.json',
       hint: `Run: ./structure setup --harness codex ${appName}. Each app needs its own login; legacy shared credentials are not reused.`,
     })),
   };

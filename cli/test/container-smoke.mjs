@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rename, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rename, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -16,7 +16,8 @@ for (const image of ['structure:latest', 'structure:debian']) {
     const harness = harnessForApp(base, name);
     await seedHarnessFiles(harness);
     const file = harness.name === 'claude' ? '.credentials.json' : 'auth.json';
-    await writeFile(join(root, harness.sharedDirName, file), '{}');
+    if (harness.name === 'claude') await writeFile(join(root, harness.sharedDirName, file), '{}');
+    else await rm(join(root, harness.sharedDirName, file), {force:true});
     const app = join(root, name);
     await mkdir(app);
     await writeFile(join(app, '.structure'), '{}');
@@ -40,7 +41,7 @@ for (const image of ['structure:latest', 'structure:debian']) {
         cp.execFileSync('codex', ['features', 'enable', 'shell_snapshot'], {stdio:'pipe'});
         if (!fs.readFileSync(config, 'utf8').includes('structure-landing')) throw Error('trust not persisted');
       ` : ''}
-      fs.writeFileSync('${auth}', JSON.stringify({smoke:true}));
+      ${harness.name === 'claude' ? `fs.writeFileSync('${auth}', JSON.stringify({smoke:true}));` : `fs.writeFileSync('${auth}.tmp', JSON.stringify({smoke:true})); fs.renameSync('${auth}.tmp', '${auth}');`}
       ${harness.name === 'claude' ? "if (!fs.existsSync('/home/dev/.claude/settings.json')) throw Error('settings missing');" : ''}
       console.log('SMOKE_OK');`;
     const result = spawnSync('docker', [...args, 'node', '-e', script], {encoding:'utf8', timeout:120000});

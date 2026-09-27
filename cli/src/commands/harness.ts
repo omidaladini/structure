@@ -31,14 +31,20 @@ export async function runHarness(harness: HarnessDescriptor | undefined, name: s
   const once = harnessArgs.includes('--once');
   harnessArgs = harnessArgs.filter(arg => arg !== '--once');
   const direct = !!harness && (once || isOneShot(harness, harnessArgs));
-  if (harness) await ensureHarnessSharedFiles(harness);
+  if (harness) {
+    await seedHarnessFiles(harness);
+    await ensureHarnessSharedFiles(harness, true);
+  }
   const available: HarnessDescriptor[] = [];
   if (!direct) {
     for (const candidate of candidates) {
       await seedHarnessFiles(candidate);
-      const files = [...candidate.requiredSharedFiles().map(file => file.path),
-        ...candidate.defaults().map(file => file.path)];
-      const ready = await Promise.all(files.map(path => stat(path).then(s => s.isFile(), () => false)));
+      const files = [...candidate.requiredSharedFiles(),
+        ...candidate.defaults().map(file => ({path: file.path, optionalAtLaunch: false}))];
+      const ready = await Promise.all(files.map(file => stat(file.path).then(
+        s => s.isFile(),
+        error => error.code === 'ENOENT' && !!file.optionalAtLaunch,
+      )));
       if (ready.every(Boolean)) available.push(candidate);
     }
   }

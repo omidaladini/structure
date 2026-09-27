@@ -120,13 +120,16 @@ export async function ensureAppDirs(appDir: string, harness?: HarnessDescriptor)
 // Verify the shared harness files exist as regular files before Docker mounts
 // them. If a mount source path is missing, the Docker daemon (root) silently
 // creates it as a root-owned *directory* on the host, which then breaks every
-// future run. Fail early with an actionable message instead.
-export async function ensureHarnessSharedFiles(harness: HarnessDescriptor): Promise<void> {
-  const checkFile = async (path: string, hint: string) => {
+// future run. Fail early with an actionable message instead. Credential files
+// inside directory mounts may be absent at launch when native sign-in creates them;
+// setup still requires them after reporting a successful login.
+export async function ensureHarnessSharedFiles(harness: HarnessDescriptor, forLaunch = false): Promise<void> {
+  const checkFile = async (path: string, hint: string, optional = false) => {
     let stat;
     try {
       stat = await import('fs/promises').then((fs) => fs.stat(path));
-    } catch {
+    } catch (error) {
+      if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
       console.error(`Error: ${path} not found.`);
       console.error(hint);
       process.exit(1);
@@ -140,7 +143,7 @@ export async function ensureHarnessSharedFiles(harness: HarnessDescriptor): Prom
     }
   };
 
-  for (const file of harness.requiredSharedFiles()) await checkFile(file.path, file.hint);
+  for (const file of harness.requiredSharedFiles()) await checkFile(file.path, file.hint, forLaunch && file.optionalAtLaunch);
 }
 
 export interface WorkspaceFiles {
