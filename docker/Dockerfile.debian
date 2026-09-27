@@ -42,11 +42,14 @@ RUN install -d /usr/share/postgresql-common/pgdg \
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@latest --activate
 
-# Install Claude Code
-RUN npm install -g @anthropic-ai/claude-code
+# Structure supplies exact releases; changed versions invalidate these layers.
+ARG CLAUDE_CODE_VERSION=latest
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # Keep additional harnesses in a separate layer to preserve the Claude cache.
-RUN npm install -g @openai/codex opencode-ai@latest
+ARG CODEX_VERSION=latest
+ARG OPENCODE_VERSION=latest
+RUN npm install -g "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}"
 
 # Create non-root user with sudo access. node:bookworm already has a `node`
 # user at uid/gid 1000; create a separate `dev` user (the entrypoint remaps it

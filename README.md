@@ -24,7 +24,13 @@ cd cli && npm install
 ./structure build
 ```
 
-This builds Alpine (`structure:latest`) and Debian (`structure:debian`) images with Node.js, pnpm, all three harnesses, Zellij, PostgreSQL, and Chromium. Set `"image": "structure:debian"` in an app’s `.structure` file when it needs apt or glibc.
+This builds Alpine (`structure:latest`) and Debian (`structure:debian`) images with
+Node.js, pnpm, all three harnesses, Zellij, PostgreSQL, and Chromium. Each build
+checks npm for the current harness releases and installs the same exact versions
+in both images; unchanged versions can reuse cached layers. Registry lookup
+failures stop the build rather than silently keeping older harnesses. Existing
+containers retain their installed versions until recreated. Set
+`"image": "structure:debian"` in an app’s `.structure` file when it needs apt or glibc.
 
 **2. Initialize your config:**
 
@@ -234,8 +240,8 @@ Pass extra arguments after the app name:
 ./structure exec my-app "ls -la"  # Run a one-off command
 ./structure run my-app            # Execute the app's run.sh
 ./structure expose my-app         # Expose via ngrok (requires ngrok + secrets config)
-./structure build                 # Rebuild the Docker image
-./structure build --no-cache      # Rebuild from scratch (updates the installed harnesses)
+./structure build                 # Rebuild both images with current harness releases
+./structure build --no-cache      # Also bypass every Docker build layer cache
 ```
 
 ## How it works

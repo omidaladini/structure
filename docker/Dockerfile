@@ -23,11 +23,14 @@ RUN apk add --no-cache postgresql postgresql-contrib
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@latest --activate
 
-# Install Claude Code
-RUN npm install -g @anthropic-ai/claude-code
+# Structure supplies exact releases; changed versions invalidate these layers.
+ARG CLAUDE_CODE_VERSION=latest
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # Keep additional harnesses in a separate layer to preserve the Claude cache.
-RUN npm install -g @openai/codex opencode-ai@latest
+ARG CODEX_VERSION=latest
+ARG OPENCODE_VERSION=latest
+RUN npm install -g "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}"
 
 # Create non-root user with sudo access
 RUN addgroup -S dev && adduser -S dev -G dev \
