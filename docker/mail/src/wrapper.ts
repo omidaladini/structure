@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, access, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { context, rpc } from "./common.js";
+import { context, rpc, sleep, errorText } from "./common.js";
 import { terminalChild } from "./terminal-gate.js";
 import { configure } from "./config.js";
 const [harness, ...original] = process.argv.slice(2);
@@ -59,30 +59,40 @@ const timer = setInterval(async () => {
   if (polling || !active) return;
   polling = true;
   try {
-    await rpc(ctx, "heartbeat");
+    await rpc(ctx, "heartbeat", harness === "codex" ? {
+      delivery_error: terminal?.blockedReason() ?? (terminal ? null : "No interactive terminal for waking"),
+    } : {});
     if (harness === "opencode") return; // Its plugin owns its native session/client.
     if (harness === "codex" && !terminal?.ready()) return;
     const wake = await rpc(ctx, "wake");
     if (!wake) return;
     try {
-      if (harness === "claude")
+      if (harness === "claude") {
+        const wakeId = randomUUID();
         await writeFile(
           join(directory, "signal"),
           JSON.stringify({
             run,
             text: wake.text,
             generation: wake.generation,
-            wakeId: randomUUID(),
+            wakeId,
           }),
           { mode: 0o600 },
         );
-      else if (!(await terminal?.notify(wake.text)))
+        let consumed = false;
+        for (let i = 0; i < 25; i++) {
+          consumed = await access(join(directory, `consumed-${wakeId}`)).then(() => true, () => false);
+          if (consumed) break;
+          await sleep(100);
+        }
+        if (!consumed) throw new Error("Claude wake hook did not consume the signal; mail retained");
+      } else if (!(await terminal?.notify(wake.text)))
         throw new Error("Input changed; wake deferred");
       await rpc(ctx, "wake_result", { generation: wake.generation });
-    } catch {
+    } catch (error) {
       await rpc(ctx, "wake_result", {
         generation: wake.generation,
-        error: `${harness} wake failed; mail retained`,
+        error: errorText(error),
       });
     }
   } catch {

@@ -24,25 +24,29 @@ export class InputGate {
     if (!user) return;
     this.lastInput = Date.now();
     // Be conservative about history, paste, deletion, and unknown key sequences.
-    this.draft = !/[\r\n]$/.test(user);
+    this.draft = !/[\r\n\x1b]$/.test(user);
   }
   output(data: string) {
     this.lastOutput = Date.now();
     this.parsing++;
     this.terminal.write(data, () => this.parsing--);
   }
-  ready(now = Date.now()) {
-    if (
-      this.draft ||
-      this.parsing ||
-      now - this.lastInput < 700 ||
-      now - this.lastOutput < 350
-    )
-      return false;
+  blockedReason(now = Date.now()): string | null {
+    if (this.parsing || now - this.lastOutput < 350) return "Waiting for terminal to settle";
+    if (now - this.lastInput < 700) return "Waiting for user input to settle";
     const b = this.terminal.buffer.active;
+    for (let y = 0; y < this.terminal.rows; y++) {
+      const text = b.getLine(b.baseY + y)?.translateToString(true) || "";
+      if (/Back to bottom|enter\/esc latest/.test(text)) return "Viewing scrollback; return to the live prompt";
+    }
+    if (this.draft) return "Waiting for an empty composer after user editing";
     const line = b.getLine(b.baseY + b.cursorY)?.translateToString(true) || "";
-    return b.cursorX === 2 && /^› (?:Ask Codex to do anything)?\s*$/.test(line);
+    if (b.cursorX !== 2 || !/^› (?:Ask Codex to do anything)?\s*$/.test(line))
+      return "Waiting for a recognized empty prompt";
+    return null;
   }
+  ready(now = Date.now()) { return this.blockedReason(now) === null; }
+
 }
 export function terminalChild(argv: string[], env: NodeJS.ProcessEnv) {
   const cols = process.stdout.columns || 80,
@@ -101,6 +105,7 @@ export function terminalChild(argv: string[], env: NodeJS.ProcessEnv) {
     done,
     kill: (signal: string) => child.kill(signal),
     ready: () => gate.ready(),
+    blockedReason: () => gate.blockedReason(),
     notify: async (text: string) => {
       if (injecting || !gate.ready()) return false;
       injecting = true;

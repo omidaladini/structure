@@ -12,3 +12,8 @@ To run without installing development dependencies into the runtime images, bund
 `native-probe.py` preserves the initial capability experiment. Codex queue does not wake its existing TUI in that experiment, which is why production uses the PTY adapter. It is not a passing acceptance test.
 
 The existing `cli/test/all-smoke.py`, `launcher-smoke.py`, and `terminal-smoke.py` cover four-tab Zellij startup/navigation, launcher transitions, and terminal backpressure.
+
+Use `MAIL_PROBE_CWD_CHANGE=1 python3 docker/mail/test/mail-smoke.py claude codex`
+to exercise Claude's watch after a real Bash directory change. The Codex probe
+clears an unsent draft and presses Escape before checking delivery; the input-gate
+test also verifies that Escape cannot bypass a visible draft or scrollback view.

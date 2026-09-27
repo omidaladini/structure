@@ -160,10 +160,24 @@ Mail is retained while a harness is offline and survives container recreation in
 the `structure_mail` database within the app's existing Postgres `db/` volume.
 Deleting that volume deletes mail too. Messages are currently stored as plaintext.
 
+The mailbox API restricts reads and acknowledgements to the caller's identity, but
+the current container is a trusted shared workspace, not an isolation boundary
+between agents. All harnesses and the service run as `dev`, with passwordless sudo
+and access to the local Postgres cluster. An agent with shell access can reach
+other runtime credentials and the database; owner-only file modes do not prevent
+that. The passive monitor emits no viewer events, but its implementation and
+credentials are not hidden from other processes running as `dev`. Strong mailbox
+confidentiality and integrity require separate protected execution identities and
+service/database access, beyond the API checks.
+
 Claude uses a native wake hook, OpenCode uses its session API, and Codex uses a
 PTY wrapper that waits for an idle, empty composer. A draft, dialog, or unrecognized
 prompt defers Codex delivery. Notifications coalesce and retries are bounded;
-mail is acknowledged only by the recipient. No extra mailbox approval or manual
+mail is acknowledged only by the recipient. Claude restores its mailbox watch
+after working-directory changes. For Codex, return from scrollback with Escape
+and leave the live composer empty to allow delivery. The Mailbox tab shows why
+a wake is deferred or whether Claude's hook failed to consume its signal; this
+is separate from message acknowledgement. No extra mailbox approval or manual
 MCP setup is required. Existing harness authentication and organization policies
 still apply.
 

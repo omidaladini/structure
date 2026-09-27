@@ -188,6 +188,13 @@ test("persistent MCP mail, identities, offline retention, retry fencing, and pas
     await pool.query("UPDATE wake_state SET due=now() WHERE agent='codex'");
     assert.equal(await rpc(next, "wake"), null, "ignored notifications have bounded retries");
     assert.equal((await rpc(next, "get_messages")).messages[0].id, offline.id, "retry limit never drops mail");
+    assert.match((await rpc<any[]>(monitor, "list_agents")).find(a => a.id === "codex").delivery_error, /retry limit/);
+    await rpc(next, "wake_ready");
+    assert(await rpc(next, "wake"), "restoring the adapter re-arms retained mail");
+    await rpc(next, "heartbeat", { delivery_error: "Viewing scrollback; return to the live prompt" });
+    assert.match((await rpc<any[]>(monitor, "list_agents")).find(a => a.id === "codex").delivery_error, /scrollback/);
+    await rpc(next, "heartbeat", { delivery_error: null });
+    assert.equal((await rpc<any[]>(monitor, "list_agents")).find(a => a.id === "codex").delivery_error, null);
     const history = await rpc<any[]>(monitor, "history", { limit: 1 });
     const older = await rpc<any[]>(monitor, "history", {
       before: history[0].ordinal,

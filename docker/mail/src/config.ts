@@ -37,6 +37,7 @@ export async function configure(
     args: [join(base, "bridge.mjs"), file],
   };
   if (harness === "claude") {
+    hooks.CwdChanged = [{ hooks: [{ type: "command", command: hook, timeout: 5 }] }];
     hooks.FileChanged = [
       {
         hooks: [

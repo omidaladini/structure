@@ -19,6 +19,7 @@ export function rpc<T = any>(
   ctx: Context,
   op: string,
   args: unknown = {},
+  timeoutMs = 5000,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ op, args });
@@ -53,7 +54,7 @@ export function rpc<T = any>(
         });
       },
     );
-    req.setTimeout(5000, () =>
+    req.setTimeout(timeoutMs, () =>
       req.destroy(new Error("Mailbox service timed out")),
     );
     req.on("error", reject);

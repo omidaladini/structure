@@ -68,7 +68,7 @@ async function draw() {
     }
     if (!body.length)
       body.push(error || "No messages yet. Communications will appear here.");
-    const available = height - 5,
+    const available = height - 6,
       max = Math.max(0, body.length - available);
     offset = follow ? max : Math.max(0, Math.min(offset, max));
     lines.push(
@@ -82,6 +82,12 @@ async function draw() {
         agents.map((a) => `${a.label}: ${a.status} (${a.pending})`).join(" | "),
       ),
     );
+    const pending = agents.filter(a => a.pending > 0);
+    lines.push(fit(pending.length
+      ? pending.map(a => `${a.label}: ${a.delivery_error || (
+        a.status === "idle" ? "awaiting pickup" : "waiting for " + a.status
+      )}`).join(" | ")
+      : "No pending mail"));
     lines.push("\x1b[38;5;60m" + "─".repeat(width - 1) + "\x1b[0m");
     lines.push(...body.slice(offset, offset + available));
     while (lines.length < height - 2) lines.push("");

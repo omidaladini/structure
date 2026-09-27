@@ -25,7 +25,7 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   start+='cat > /tmp/opencode.json <<\'CONFIG\'\n'+json.dumps(config)+'\nCONFIG\nexec node /usr/local/lib/structure/mail/dist/wrapper.mjs opencode opencode --print-logs --log-level DEBUG --port 4099 --prompt "Initial probe"'
  pid,fd=pty.fork()
  if pid==0:
-  os.execvp('docker',['docker','run','--rm','--init','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',str(ROOT.parent/'dist')+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
+  os.execvp('docker',['docker','run','--rm','--init','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','MAIL_PROBE_CWD_CHANGE='+os.environ.get('MAIL_PROBE_CWD_CHANGE','0'),'-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',str(ROOT.parent/'dist')+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
  fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack('HHHH',40,140,0,0))
  output=b''
  def drain(seconds):
@@ -58,7 +58,7 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
    drain(2)
    before=inside('cat','/tmp/mail-probe-requests.jsonl').stdout
    assert 'You have a message from' not in before, 'Wake interfered with an unsent draft'
-   os.write(fd,b'\x15\r')
+   os.write(fd,b'\x15');drain(.3);os.write(fd,b'\x1b')
   drain(12)
   requests=inside('cat','/tmp/mail-probe-requests.jsonl').stdout
   Path('/tmp/mail-probe-'+harness+'.requests').write_text(requests)
@@ -69,6 +69,7 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   assert delivered, 'Notification did not wake '+harness
   assert 'structure_mail' in requests, 'Mailbox MCP was not advertised to '+harness
   if harness=='claude':
+   if os.environ.get('MAIL_PROBE_CWD_CHANGE')=='1':assert 'tool_cwd_probe' in requests, 'Cwd regression did not execute the synthetic shell tool'
    model_requests=[json.loads(x) for x in requests.splitlines() if json.loads(x)['url'].split('?')[0].endswith('/messages')]
    first=next(json.loads(r['body']) for r in model_requests if json.loads(r['body']).get('tools'))
    mail_tools=[t for t in first['tools'] if 'structure_mail' in t.get('name','')]

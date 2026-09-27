@@ -86,10 +86,11 @@ export class Store {
     );
     return { ok: true };
   }
-  async heartbeat(run: string) {
+  async heartbeat(run: string, input: unknown = {}) {
+    const a = z.object({ delivery_error: z.string().max(200).nullable().optional() }).parse(input);
     await this.pool.query(
-      "UPDATE agent_runs SET lease_until=now()+interval '30 seconds' WHERE id=$1",
-      [run],
+      "UPDATE agent_runs SET lease_until=now()+interval '30 seconds',error=CASE WHEN $2 THEN $3 ELSE error END WHERE id=$1",
+      [run, a.delivery_error !== undefined, a.delivery_error ?? null],
     );
     return { ok: true };
   }
@@ -111,7 +112,7 @@ export class Store {
   async list() {
     return (
       await this.pool.query(
-        `SELECT a.id,a.label,a.harness,CASE WHEN r.lease_until>now() THEN r.state ELSE 'offline' END AS status,r.error AS delivery_error,CASE WHEN r.lease_until>now() THEN r.target->>'adapter' END AS wake_adapter,(SELECT count(*)::int FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) AS pending FROM agents a LEFT JOIN agent_runs r ON a.active_run=r.id ORDER BY a.id`,
+        `SELECT a.id,a.label,a.harness,CASE WHEN r.lease_until>now() THEN r.state ELSE 'offline' END AS status,CASE WHEN w.attempts>=3 AND EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) THEN COALESCE(r.error,'Wake retry limit reached; mail retained') ELSE r.error END AS delivery_error,CASE WHEN r.lease_until>now() THEN r.target->>'adapter' END AS wake_adapter,(SELECT count(*)::int FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) AS pending FROM agents a LEFT JOIN agent_runs r ON a.active_run=r.id LEFT JOIN wake_state w ON w.agent=a.id ORDER BY a.id`,
       )
     ).rows;
   }

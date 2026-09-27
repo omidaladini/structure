@@ -42,7 +42,7 @@ export async function serve(
             result = await store.reconnect(caller.id);
             break;
           case "heartbeat":
-            result = await store.heartbeat(caller.id);
+            result = await store.heartbeat(caller.id, args);
             break;
           case "unregister_agent":
             result = await store.state(caller.id, { state: "offline" });
@@ -61,6 +61,12 @@ export async function serve(
             break;
           case "ack_messages":
             result = await store.ack(caller, args);
+            break;
+          case "wake_ready":
+            // A native adapter has restored its watch/target after a lifecycle change.
+            await pool.query("UPDATE wake_state SET attempts=0,due=now() WHERE agent=$1 AND run=$2", [caller.agent, caller.id]);
+            await pool.query("UPDATE agent_runs SET error=NULL WHERE id=$1", [caller.id]);
+            result = { ok: true };
             break;
           case "wake":
             result = await store.tx(async (c) => {

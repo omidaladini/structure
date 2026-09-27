@@ -17,6 +17,7 @@ test("Claude explicit settings retain user hooks and permissions alongside mailb
     assert.equal(settings.model, "custom");
     assert.deepEqual(settings.hooks.Stop[0], userHook);
     assert.equal(settings.hooks.Stop.length, 2);
+    assert.equal(settings.hooks.CwdChanged.length, 1);
     assert.deepEqual(settings.permissions.deny, ["Bash"]);
     assert.deepEqual(settings.permissions.allow, ["Read", "mcp__structure_mail__*"]);
     assert(result.argv.includes("--resume"));

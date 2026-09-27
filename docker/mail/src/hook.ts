@@ -10,7 +10,17 @@ for await (const c of process.stdin) {
 const event = JSON.parse(raw);
 const isClaude = ctx.harness === "claude";
 try {
-  if (event.hook_event_name === "FileChanged") {
+  if (isClaude && event.hook_event_name === "CwdChanged") {
+    // Claude replaces the dynamic watch list on every cwd change, even when
+    // no hook provides a replacement. Keep this absolute signal path watched.
+    console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "CwdChanged",
+        watchPaths: [join(ctx.directory!, "signal")],
+      },
+    }));
+    await rpc(ctx, "wake_ready", {}, 1500);
+  } else if (event.hook_event_name === "FileChanged") {
     // Deduplicate filesystem events without treating a notice as message receipt.
     const signal = JSON.parse(
       await readFile(join(ctx.directory!, "signal"), "utf8"),
@@ -20,7 +30,7 @@ try {
       // One atomic claim per wake; a killed hook cannot strand a shared lock.
       const claim = await open(join(ctx.directory!, `consumed-${signal.wakeId}`), "wx", 0o600);
       await claim.close();
-      await rpc(ctx, "state", { state: "busy" });
+      await rpc(ctx, "state", { state: "busy" }, 1500).catch(() => {});
       console.error(signal.text);
       process.exitCode = 2;
     }
