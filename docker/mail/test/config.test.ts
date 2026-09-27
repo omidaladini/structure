@@ -20,6 +20,8 @@ test("Claude explicit settings retain user hooks and permissions alongside mailb
     assert.deepEqual(settings.permissions.deny, ["Bash"]);
     assert.deepEqual(settings.permissions.allow, ["Read", "mcp__structure_mail__*"]);
     assert(result.argv.includes("--resume"));
+    const mcp = JSON.parse(await readFile(result.argv[result.argv.indexOf("--mcp-config") + 1], "utf8"));
+    assert.equal(mcp.mcpServers.structure_mail.alwaysLoad, true);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

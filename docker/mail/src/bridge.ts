@@ -41,6 +41,7 @@ for (const [name, inputSchema] of Object.entries(schemas))
     {
       description: descriptions[name],
       inputSchema,
+      _meta: { "anthropic/alwaysLoad": true },
       annotations: {
         readOnlyHint: name === "list_agents",
         destructiveHint: false,

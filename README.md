@@ -151,6 +151,7 @@ an agent's inbox, acknowledges a message, or produces a read receipt or viewer
 presence event.
 
 Each managed interactive harness starts with the `structure_mail` MCP configured.
+Claude loads its six mailbox tools upfront once connected, without a tool-search lookup.
 Its tools are `register_agent`, `unregister_agent`, `list_agents`, `send_message`,
 `get_messages`, and `ack_messages`. Registration is automatic. A wake-up says only
 “You have a message from Claude” (or names multiple senders); the recipient reads

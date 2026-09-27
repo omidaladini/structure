@@ -73,7 +73,7 @@ export async function configure(
     }), { mode: 0o600 });
     await writeFile(
       mcp,
-      JSON.stringify({ mcpServers: { structure_mail: bridge } }),
+      JSON.stringify({ mcpServers: { structure_mail: { ...bridge, alwaysLoad: true } } }),
       { mode: 0o600 },
     );
     return {
