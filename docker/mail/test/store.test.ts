@@ -148,6 +148,9 @@ test("persistent MCP mail, identities, offline retention, retry fencing, and pas
     assert.equal(wake.text, "You have a message from Claude.");
     assert(!JSON.stringify(wake).includes(body));
     assert.equal(await rpc(codex, "wake"), null, "one wake in flight");
+    await rpc(codex, "state", { state: "busy" });
+    assert.equal(await rpc(codex, "tool_notice"), null, "inline notice cannot race an in-flight idle wake");
+    await rpc(codex, "state", { state: "idle" });
     await rpc(opencode, "send_message", {
       recipient: "codex",
       body: "another",
@@ -169,6 +172,37 @@ test("persistent MCP mail, identities, offline retention, retry fencing, and pas
     await rpc(codex, "ack_messages", { ids });
     await rpc(codex, "ack_messages", { ids });
     assert.equal((await rpc(codex, "get_messages")).messages.length, 0);
+    // Inline notices reach busy recipients, coalesce parallel completions, and
+    // share the idle adapter's retry budget without fetching or acknowledging.
+    for (const recipient of ["claude", "codex", "opencode"]) {
+      const ctx = contexts[recipient];
+      const sender = recipient === "claude" ? codex : claude;
+      await rpc(ctx, "state", { state: "busy" });
+      const message = await rpc(sender, "send_message", {
+        recipient, body: "BOUNDARY_PRIVATE_BODY", idempotency_key: "boundary-" + recipient,
+      });
+      // A fresh arrival must not wait for the idle adapter's coalescing delay.
+      const notices = await Promise.all(Array.from({ length: 8 }, () => rpc(ctx, "tool_notice")));
+      assert.equal(notices.filter(Boolean).length, 1);
+      assert.match(notices.find(Boolean).text, /^You have a message from /);
+      assert(!JSON.stringify(notices).includes("BOUNDARY_PRIVATE_BODY"));
+      const row = (await pool.query("SELECT fetched_at,ack_at FROM messages WHERE id=$1", [message.id])).rows[0];
+      assert.deepEqual(row, { fetched_at: null, ack_at: null });
+      assert.equal((await daemon.store.caller(ctx.token)).state, "busy");
+      await rpc(ctx, "state", { state: "idle" });
+      assert.equal(await rpc(ctx, "wake"), null, "inline delivery suppresses immediate idle wake");
+      const nextMessage = await rpc(sender, "send_message", {
+        recipient, body: "second", idempotency_key: "boundary-next-" + recipient,
+      });
+      await rpc(ctx, "state", { state: "waiting" });
+      assert.equal(await rpc(ctx, "tool_notice"), null, "no notice during a dialog");
+      await rpc(ctx, "state", { state: "busy" });
+      assert(await rpc(ctx, "tool_notice"), "new mail bypasses previous generation cooldown");
+      await rpc(ctx, "get_messages");
+      await rpc(ctx, "ack_messages", { ids: [message.id, nextMessage.id] });
+      assert.equal(await rpc(ctx, "tool_notice"), null);
+      await rpc(ctx, "state", { state: "idle" });
+    }
     await rpc(codex, "unregister_agent");
     const offline = await rpc(claude, "send_message", {
       recipient: "codex",

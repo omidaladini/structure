@@ -70,23 +70,33 @@ export async function serve(
             await pool.query("UPDATE agent_runs SET error=NULL WHERE id=$1", [caller.id]);
             result = { ok: true };
             break;
+          case "tool_notice":
           case "wake":
             result = await store.tx(async (c) => {
+              const boundary = op === "tool_notice";
               const w = (
                 await c.query(
-                  `SELECT w.* FROM wake_state w JOIN agents a ON a.id=w.agent WHERE a.active_run=$1 AND w.due<=now() AND (w.claimed_until IS NULL OR w.claimed_until<now()) AND w.attempts<3 FOR UPDATE OF w`,
-                  [caller.id],
+                  `SELECT w.* FROM wake_state w JOIN agents a ON a.id=w.agent WHERE a.active_run=$1 AND (w.due<=now() OR ($2 AND w.generation>w.notified)) AND (w.claimed_until IS NULL OR w.claimed_until<now()) AND w.attempts<3 FOR UPDATE OF w`,
+                  [caller.id, boundary],
                 )
               ).rows[0];
-              if (!w || caller.state !== "idle") return null;
+              if (!w || !(boundary ? ["busy", "idle"] : ["idle"]).includes(caller.state)) return null;
               const rows = (
                 await c.query(
-                  `SELECT DISTINCT a.label FROM messages m JOIN agents a ON a.id=m.sender WHERE m.recipient=$1 AND m.ack_at IS NULL`,
+                  `SELECT DISTINCT a.label FROM messages m JOIN agents a ON a.id=m.sender WHERE m.recipient=$1 AND m.ack_at IS NULL ORDER BY a.label`,
                   [caller.agent],
                 )
               ).rows;
               if (!rows.length) return null;
-              await c.query(
+              if (boundary) {
+                // Reserve the inline notice atomically. Parallel completions and
+                // idle wakes share one budget. If the hook dies after this commit,
+                // unacknowledged mail remains eligible for a bounded retry.
+                await c.query(
+                  "UPDATE wake_state SET notified=generation,attempts=attempts+1,due=now()+interval '60 seconds',run=$2 WHERE agent=$1",
+                  [caller.agent, caller.id],
+                );
+              } else await c.query(
                 "UPDATE wake_state SET claimed_until=now()+interval '30 seconds',run=$2 WHERE agent=$1",
                 [caller.agent, caller.id],
               );

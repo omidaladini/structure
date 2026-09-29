@@ -40,3 +40,42 @@ test("Claude child activity and unrelated notifications do not overwrite the par
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test("tool completion hooks emit context without replacing results or changing lifecycle", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mail-boundary-hook-"));
+  const socket = join(directory, "mail.sock");
+  const calls: any[] = [];
+  let available = true;
+  const server = http.createServer(async (req, res) => {
+    let body = ""; for await (const chunk of req) body += chunk;
+    calls.push(JSON.parse(body));
+    res.end(JSON.stringify(available ? { text: "You have a message from Codex." } : null));
+  });
+  await new Promise<void>(r => server.listen(socket, r));
+  const file = join(directory, "context.json");
+  try {
+    for (const harness of ["claude", "codex"]) {
+      await writeFile(file, JSON.stringify({ directory, socket, token: "fake", harness, run: "test" }));
+      for (const event of harness === "claude" ? ["PostToolUse", "PostToolUseFailure"] : ["PostToolUse"]) {
+        const run = () => new Promise<string>((done, reject) => {
+          const child = spawn(process.execPath, [resolve("dist/hook.mjs"), file]);
+          let output = ""; child.stdout.on("data", c => output += c);
+          child.on("error", reject);
+          child.on("exit", code => code === 0 ? done(output) : reject(new Error("hook failed")));
+          child.stdin.end(JSON.stringify({ hook_event_name: event, session_id: "parent" }));
+        });
+        available = true;
+        assert.deepEqual(JSON.parse(await run()), { hookSpecificOutput: {
+          hookEventName: event, additionalContext: "You have a message from Codex.",
+        } });
+        available = false;
+        assert.equal(await run(), "");
+      }
+    }
+    assert(calls.every(c => c.op === "tool_notice"));
+  } finally {
+    await new Promise<void>(r => server.close(() => r()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

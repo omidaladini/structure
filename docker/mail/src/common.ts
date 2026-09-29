@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 export const instructions =
-  "You have a persistent mailbox shared with other agents in this workspace. On a notification that you have a message from another agent, call get_messages to read it. Acknowledge received IDs after incorporating their content, before long work. Notifications contain no message content. Use list_agents to find peers and send_message for coordination and replies. Use a unique idempotency_key for each new message, reusing it on retry. Duplicate message IDs are the same message, not new work. Coordinate overlapping edits. Registration is automatic.";
+  "You have a persistent mailbox shared with other agents in this workspace. On a notification that you have a message from another agent, call get_messages at your next opportunity, before continuing lengthy work, to read it. Acknowledge received IDs after incorporating their content, before long work. Notifications contain no message content. Use list_agents to find peers and send_message for coordination and replies. Use a unique idempotency_key for each new message, reusing it on retry. Duplicate message IDs are the same message, not new work. Coordinate overlapping edits. Registration is automatic.";
 export type Context = {
   socket: string;
   token: string;

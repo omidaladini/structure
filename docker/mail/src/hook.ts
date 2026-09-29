@@ -16,7 +16,17 @@ try {
     await lifecycleLog(ctx, { event: event.hook_event_name, result: "ignored-subagent" });
     process.exit(0);
   }
-  if (isClaude && event.hook_event_name === "CwdChanged") {
+  if (["PostToolUse", "PostToolUseFailure"].includes(event.hook_event_name)) {
+    // A completed tool is a safe context boundary, not an idle transition.
+    // Do not overwrite lifecycle state or fetch/acknowledge the inbox here.
+    const notice = await rpc(ctx, "tool_notice", {}, 1000);
+    if (notice) console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: event.hook_event_name,
+        additionalContext: notice.text,
+      },
+    }));
+  } else if (isClaude && event.hook_event_name === "CwdChanged") {
     // Claude replaces the dynamic watch list on every cwd change, even when
     // no hook provides a replacement. Keep this absolute signal path watched.
     console.log(JSON.stringify({

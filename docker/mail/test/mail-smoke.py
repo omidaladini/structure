@@ -25,7 +25,7 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   start+='cat > /tmp/opencode.json <<\'CONFIG\'\n'+json.dumps(config)+'\nCONFIG\nexec node /usr/local/lib/structure/mail/dist/wrapper.mjs opencode opencode --print-logs --log-level DEBUG --port 4099 --prompt "Initial probe"'
  pid,fd=pty.fork()
  if pid==0:
-  os.execvp('docker',['docker','run','--rm','--init','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','MAIL_PROBE_CWD_CHANGE='+os.environ.get('MAIL_PROBE_CWD_CHANGE','0'),'-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',os.environ.get('MAIL_PROBE_DIST',str(ROOT.parent/'dist'))+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
+  os.execvp('docker',['docker','run','--rm','--init','--cpus','1','--memory','1536m','--network',('bridge' if os.environ.get('MAIL_PROBE_NETWORK')=='1' else 'none'),'-it','--name',name,'-v',str(ROOT)+':/probe:ro','-e','OPENCODE_DISABLE_DEFAULT_PLUGINS=1','-e','OPENCODE_CONFIG=/tmp/opencode.json','-e','OPENCODE_DISABLE_MODELS_FETCH=1','-e','TERM=xterm-256color','-e','MAIL_PROBE_BOUNDARY='+(harness if os.environ.get('MAIL_PROBE_BOUNDARY')=='1' else ''),'-e','MAIL_PROBE_CLAUDE='+('1' if harness=='claude' else '0'),'-e','CODEX_HOME=/home/dev/probe-codex','-e','CLAUDE_CONFIG_DIR=/tmp/claude','-e','ANTHROPIC_API_KEY=synthetic-probe-key','-e','ANTHROPIC_BASE_URL=http://127.0.0.1:3981','-e','MAIL_PROBE_CWD_CHANGE='+os.environ.get('MAIL_PROBE_CWD_CHANGE','0'),'-e','ENABLE_TOOL_SEARCH=true','-e','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1','-e','STRUCTURE_MAIL_APP=mail-probe','-e','XDG_CACHE_HOME=/tmp/cache','-e','XDG_DATA_HOME=/tmp/data','-e','XDG_STATE_HOME=/tmp/state','-v',os.environ.get('MAIL_PROBE_DIST',str(ROOT.parent/'dist'))+':/usr/local/lib/structure/mail/dist:ro',os.environ.get('MAIL_TEST_IMAGE','structure:latest'),'sh','-c',start])
  fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack('HHHH',40,140,0,0))
  output=b''
  def drain(seconds):
@@ -53,6 +53,19 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
   if harness=='claude':
    os.write(fd,b'Initial probe');drain(.3);os.write(fd,b'\r');drain(2)
   Path('/tmp/mail-probe-'+harness+'.terminal').write_bytes(output)
+  if os.environ.get('MAIL_PROBE_BOUNDARY')=='1':
+   for _ in range(30):
+    drain(1)
+    progress=inside('cat','/tmp/mail-boundary-progress.jsonl').stdout
+    if '"done":true' in progress or '"error"' in progress:break
+   Path('/tmp/mail-boundary-'+harness+'.terminal').write_bytes(output)
+   Path('/tmp/mail-boundary-'+harness+'.requests').write_text(inside('cat','/tmp/mail-probe-requests.jsonl').stdout)
+   print(harness,'boundary progress:',progress,flush=True)
+   assert '"error"' not in progress and '"done":true' in progress, 'Active-turn delivery failed'
+   agents=json.loads(inside('node','/probe/probe-mail.mjs','list').stdout)
+   assert next(a for a in agents if a['id']==harness)['pending']==0, 'Model did not acknowledge mail'
+   print(harness,'two active-turn fetch/ack rounds passed (success and failed shell)',flush=True)
+   return
   if harness=='opencode':drain(15)
   print(harness,'registered:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
   if harness=='claude' and os.environ.get('MAIL_PROBE_STOP_FAILURE')=='1':

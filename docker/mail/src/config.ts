@@ -29,6 +29,7 @@ export async function configure(
     "UserPromptSubmit",
     "Stop",
     "PreToolUse",
+    "PostToolUse",
     "PermissionRequest",
   ])
     hooks[name] = [{ hooks: [{ type: "command", command: hook, timeout: 5 }] }];
@@ -37,6 +38,7 @@ export async function configure(
     args: [join(base, "bridge.mjs"), file],
   };
   if (harness === "claude") {
+    hooks.PostToolUseFailure = [{ hooks: [{ type: "command", command: hook, timeout: 5 }] }];
     hooks.CwdChanged = [{ hooks: [{ type: "command", command: hook, timeout: 5 }] }];
     hooks.FileChanged = [
       {

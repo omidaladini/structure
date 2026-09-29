@@ -1,11 +1,13 @@
 // Local-only model stand-in. No account credentials or external requests.
 import http from 'node:http';
+import {boundaryReply} from './boundary-model.mjs';
 import {appendFileSync} from 'node:fs';
 let changedDirectory = false;
 http.createServer(async (req,res)=>{
  let raw='';for await(const chunk of req)raw+=chunk;
  appendFileSync('/tmp/mail-probe-requests.jsonl',JSON.stringify({url:req.url,body:raw})+'\n');
  if(req.url.includes('count_tokens')) {res.setHeader('Content-Type','application/json');res.end('{"input_tokens":10}');return;}
+ if(boundaryReply(req,res,raw)) return;
  if(req.url.includes('/messages')) {
   const message={id:'msg_probe',type:'message',role:'assistant',model:'claude-sonnet-4-5',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:10,output_tokens:0}};
   res.setHeader('Content-Type','text/event-stream');

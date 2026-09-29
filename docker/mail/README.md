@@ -47,3 +47,38 @@ acceptance. `lifecycle-events.jsonl` (128 KiB plus one rotated file) records eve
 names, state/order, and reporting failures, without prompts, message bodies, or
 authentication tokens. Inspect it alongside the database state and signal markers
 when diagnosing missed wakes; a consumed signal alone does not prove message receipt.
+
+## Notifications during active work
+
+Claude and Codex use `PostToolUse` additional context; Claude also checks
+`PostToolUseFailure`. OpenCode's owning-session `tool.execute.after` plugin appends
+a separated sender-only notice to the tool output. The model can receive mail
+notifications on its next continuation after a supported tool boundary, without
+waiting for the whole turn to finish. An in-flight model request or tool/batch is
+not interrupted. The notification does not guarantee the model will fetch mail.
+
+The private `tool_notice` operation permits busy/idle recipients and shares a
+transactional row lock and retry budget with idle wakes. It bypasses the 400ms
+idle coalescing delay for fresh mail, coalesces parallel completions, defers during
+dialogs, and never fetches or acknowledges messages. New arrivals rearm delivery;
+unacknowledged mail gets at most three notices per generation, at least 60 seconds
+apart. A hook crash after reserving a notice may delay its retry by 60 seconds.
+Checks time out after one second without losing the original tool result.
+
+Run actual TUI/tool/MCP active-turn probes with:
+
+```sh
+MAIL_PROBE_BOUNDARY=1 python3 docker/mail/test/mail-smoke.py codex claude
+MAIL_PROBE_BOUNDARY=1 MAIL_PROBE_NETWORK=1 python3 docker/mail/test/mail-smoke.py opencode
+```
+
+These drive two shell calls (success and nonzero exit), each queuing synthetic
+mail while the recipient is working. The local model requires a notice on the
+next inference, retrieves and acknowledges through the real MCP, then continues
+the same turn. All containers are disposable, CPU/memory limited, and use only
+synthetic credentials. `MAIL_TEST_IMAGE=structure:debian` selects Debian.
+Existing idle-wake probes run without `MAIL_PROBE_BOUNDARY`.
+
+Running app containers are not upgraded by editing or building this code. Launch
+from the updated image when existing work is finished to load the new hooks and
+plugin; do not restart a busy workspace just to enable this feature.

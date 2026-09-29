@@ -40,6 +40,13 @@ export default async function mailPlugin({ client }: any) {
     await rpc(ctx, "state", { state: "idle", target: { session, adapter: "opencode-api" } });
   };
   return {
+    "tool.execute.after": async (input: any, output: { output: string }) => {
+      if (!session || input.sessionID !== session || waiting) return;
+      try {
+        const notice = await rpc(ctx, "tool_notice", {}, 1000);
+        if (notice) output.output += `\n\n[Structure mailbox notification]\n${notice.text}`;
+      } catch { /* A mailbox outage must not lose or delay the tool result. */ }
+    },
     "chat.message": async (input: any) => {
       try {
         if (input.sessionID === session) return;

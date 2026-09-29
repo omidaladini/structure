@@ -18,6 +18,8 @@ test("Claude explicit settings retain user hooks and permissions alongside mailb
     assert.deepEqual(settings.hooks.Stop[0], userHook);
     assert.equal(settings.hooks.Stop.length, 2);
     assert.equal(settings.hooks.CwdChanged.length, 1);
+    assert.equal(settings.hooks.PostToolUse.length, 1);
+    assert.equal(settings.hooks.PostToolUseFailure.length, 1);
     assert.deepEqual(settings.permissions.deny, ["Bash"]);
     assert.deepEqual(settings.permissions.allow, ["Read", "mcp__structure_mail__*"]);
     assert(result.argv.includes("--resume"));
@@ -39,4 +41,6 @@ test("OpenCode keeps existing providers, plugins, and MCP servers; Codex keeps i
   const codex = await configure("codex", ["codex", "--resume"], "/tmp/context.json", env);
   assert.equal(codex.env, env);
   assert(codex.argv.includes("--resume"));
+  assert(codex.argv.some(arg => arg.startsWith("hooks.PostToolUse=")));
+  assert(!codex.argv.some(arg => arg.startsWith("hooks.PostToolUseFailure=")));
 });
