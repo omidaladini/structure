@@ -14,6 +14,14 @@ import { context, rpc as mail, sleep } from './common.js';
 
 const home = process.env.CODEX_HOME || '/home/dev/.codex';
 const stateDir = join(home, 'structure-web');
+const sessionOwner = process.env.STRUCTURE_CODEX_OWNER_PID;
+let ownerShutdown: (() => void) | undefined;
+// Also guard initialization (including mailbox registration waits).
+const ownerTimer = sessionOwner ? setInterval(() => {
+  if (String(process.ppid) === sessionOwner) return;
+  if (ownerShutdown) ownerShutdown();
+  else { try { process.kill(-process.pid, 'SIGKILL'); } catch { process.exit(1); } }
+}, 500) : undefined;
 await mkdir(stateDir, { recursive: true, mode: 0o700 });
 const mainFile = join(stateDir, 'thread.json');
 const socket = process.env.STRUCTURE_CODEX_SOCKET || '/tmp/structure-codex-engine.sock';
@@ -400,8 +408,10 @@ const mailboxTimer = setInterval(async () => {
     } catch(error) { await mail(mailContext, 'wake_result', { generation: wake.generation, error: String(error) }); }
   } catch {} finally { polling = false; }
 }, 1000);
+ownerShutdown = () => { void shutdown(); };
 async function shutdown(code = 0) {
   if (stopping) return; stopping = true; ready = false;
+  clearInterval(ownerTimer);
   clearInterval(heartbeat); clearInterval(mailboxTimer); clearInterval(agentTimer); clearInterval(activityTimer); clearInterval(activitySaveTimer); clearTimeout(stateTimer);
   activityJournal.close(Date.now()); await saveActivity();
   for (const res of subscribers) res.end();
@@ -410,8 +420,13 @@ async function shutdown(code = 0) {
   child.kill('SIGKILL');
   if (mailContext) await mail(mailContext, 'unregister_agent').catch(() => {});
   await rm('/tmp/structure-codex-ready.json', { force: true });
-  await log.close(); process.exit(code);
+  await log.close();
+  await rm(socket, { force: true });
+  // This engine was spawned as its own process group by codex-session. Reap
+  // commands as well, including when its session owner was killed abruptly.
+  if (sessionOwner) { try { process.kill(-process.pid, 'SIGKILL'); } catch {} }
+  process.exit(code);
 }
-for (const signal of ['SIGTERM','SIGINT'] as const) process.on(signal, () => void shutdown());
+for (const signal of ['SIGTERM','SIGINT','SIGHUP'] as const) process.on(signal, () => void shutdown());
 process.on('uncaughtException', error => { console.error(error); void shutdown(1); });
 main().catch(error => { console.error(error); void shutdown(1); });

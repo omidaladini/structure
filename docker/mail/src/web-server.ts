@@ -87,7 +87,7 @@ const server = http.createServer(async (req, res) => {
       });
       incoming.on('error', () => res.destroy()); incoming.pipe(res);
     });
-    upstream.on('error', () => { if (res.headersSent) res.destroy(); else json(res, 503, { error: 'Codex is reconnecting. Your conversation is saved.' }); });
+    upstream.on('error', () => { if (res.headersSent) res.destroy(); else json(res, 503, { error: 'Codex is not running. Open Codex or All in the Structure launcher.' }); });
     upstream.setTimeout(streaming ? 45_000 : 30_000, () => upstream.destroy());
     res.once('close', () => upstream.destroy()); upstream.end(data);
   } catch(e) { if (!res.headersSent) json(res, 400, { error: e instanceof Error ? e.message : String(e) }); else res.destroy(); }

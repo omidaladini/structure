@@ -19,7 +19,7 @@ export function setupMessage(entry, app) {
 
 export function wrapHarness(entry) {
   if (entry.name === 'codex' && entry.command && process.env.STRUCTURE_PERSISTENT === '1')
-    return ['node', '/usr/local/lib/structure/mail/dist/codex-attach.mjs', ...entry.command];
+    return ['node', '/usr/local/lib/structure/mail/dist/codex-session.mjs', ...entry.command];
   return process.env.STRUCTURE_MAIL_ADMIN && entry.command
     ? ['node', '/usr/local/lib/structure/mail/dist/wrapper.mjs', entry.name, ...entry.command]
     : entry.command;

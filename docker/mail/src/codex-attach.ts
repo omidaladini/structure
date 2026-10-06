@@ -1,9 +1,22 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { localCall } from './web/io.js';
 import { sleep } from './common.js';
 const endpoint = process.env.STRUCTURE_CODEX_ENDPOINT || 'ws://127.0.0.1:4545';
 const socket = process.env.STRUCTURE_CODEX_SOCKET || '/tmp/structure-codex-engine.sock';
 let state: any;
+let child: ChildProcess | undefined;
+let stopping = false;
+let killTimer: NodeJS.Timeout | undefined;
+function stop() {
+  if (stopping) return;
+  stopping = true;
+  if (!child) process.exit(0);
+  child.kill('SIGTERM');
+  killTimer = setTimeout(() => { child?.kill('SIGKILL'); process.exit(0); }, 2000);
+}
+const owner = process.env.STRUCTURE_CODEX_OWNER_PID;
+const ownerTimer = owner ? setInterval(() => { if (String(process.ppid) !== owner) stop(); }, 500) : undefined;
+for (const signal of ['SIGTERM','SIGHUP'] as const) process.on(signal, stop);
 for (let i = 0; i < 120; i++) {
   try { state = await localCall(socket, '/state'); if (state.ready) break; } catch {}
   if (!i) console.log('Connecting to Codex…');
@@ -29,8 +42,7 @@ const current = state.threads.find((t: any) => t.id === state.mainId);
 const args = !explicit && current?.turns?.length
   ? ['resume', '--remote', endpoint, state.mainId, ...original]
   : ['--remote', endpoint, ...original];
-const child = spawn('codex', args, { stdio: 'inherit' });
+child = spawn('codex', args, { stdio: 'inherit' });
 process.on('SIGINT', () => {});
-for (const signal of ['SIGTERM','SIGHUP'] as const) process.on(signal, () => child.kill(signal));
-child.on('error', error => { console.error(error.message); process.exitCode = 1; });
-child.on('exit', code => { process.exitCode = code || 0; });
+child.on('error', error => { clearInterval(ownerTimer); clearTimeout(killTimer); console.error(error.message); process.exitCode = 1; });
+child.on('exit', code => { clearInterval(ownerTimer); clearTimeout(killTimer); process.exitCode = code || 0; });

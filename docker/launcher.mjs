@@ -23,7 +23,7 @@ function shutdown(code = 0) {
   allSession?.cleanup();
   allSession = undefined;
   restoreTerminal();
-  console.log(process.env.STRUCTURE_PERSISTENT === '1' ? '\n  Detached. Codex and workspace services are still running.' : '\n  Tucking the container in. Bye!');
+  console.log(process.env.STRUCTURE_PERSISTENT === '1' ? '\n  Detached. Workspace services are still running.' : '\n  Tucking the container in. Bye!');
   // The entrypoint started PostgreSQL as dev. Stop it cleanly on an explicit exit.
   if (!process.env.STRUCTURE_MAIL_ADMIN) spawnSync('pg_ctl', ['-D', '/var/lib/postgresql/data', '-m', 'fast', '-w', 'stop'], {stdio:'ignore', timeout:10000});
   process.exit(code);

@@ -11,6 +11,15 @@ export function inspectWorkspace(docker: string, name: string): any {
   try { return JSON.parse(execFileSync(docker, ['inspect', containerName(name)], { encoding: 'utf8', stdio: ['ignore','pipe','ignore'], env: dockerEnv(docker) }))[0]; }
   catch { return null; }
 }
+// Docker resolves named users when exec starts, before entrypoint UID remapping
+// may have finished. Attach with the final identity from the container config.
+export function workspaceAttachUser(env: string[] = []): string {
+  const value = (name: string) => env.find(item => item.startsWith(name + '='))?.slice(name.length + 1);
+  const uid = value('HOST_UID'), gid = value('HOST_GID');
+  if (!uid && !gid) return 'dev';
+  if (!uid || !gid || !/^\d+$/.test(uid) || !/^\d+$/.test(gid)) throw new Error('Invalid workspace host user mapping');
+  return `${uid}:${gid}`;
+}
 export async function launchWorkspace(docker: string, args: string[], name: string, launcher: unknown) {
   const container = containerName(name);
   const existing = inspectWorkspace(docker, name);
@@ -24,9 +33,12 @@ export async function launchWorkspace(docker: string, args: string[], name: stri
     const result = await runDockerCapture(docker, ['start', container]);
     if (result.exitCode) throw new Error(result.stderr || 'Could not restart workspace');
   }
-  console.log(`Codex chat: http://localhost:${webPort(name)}/codex/ (private link: structure web ${name})`);
+  const current = inspectWorkspace(docker, name);
+  if (!current?.State?.Running) throw new Error('Workspace stopped during startup. Inspect docker logs and try again.');
+  const attachUser = workspaceAttachUser(current.Config?.Env);
+  console.log(`Codex chat: http://localhost:${webPort(name)}/codex/ (browser link: structure web ${name})`);
   console.log(`Exit detaches. Stop services with: structure stop ${name}`);
-  runDocker(docker, ['exec', '-it', '--user', 'dev', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`, container, 'node', '/usr/local/lib/structure/mail/dist/attach.mjs']);
+  runDocker(docker, ['exec', '-it', '--user', attachUser, '-e', 'HOME=/home/dev', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`, container, 'node', '/usr/local/lib/structure/mail/dist/attach.mjs']);
 }
 export async function stopWorkspace(name: string) {
   const docker = await findDocker(), container = containerName(name);

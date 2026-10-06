@@ -109,8 +109,10 @@ synchronization.
 
 ## Codex web chat (preview)
 
-New interactive workspaces keep one Codex app-server running independently of its
-terminal pane. The native Codex tab and `/codex/` web chat share that conversation.
+All harnesses follow the same launcher lifecycle. Selecting Codex or All starts
+the Codex TUI and its app-server together; exiting that session stops both. The
+native Codex tab and `/codex/` web chat share that conversation while it is open.
+The menu, Claude, OpenCode, and browser visits do not start a Codex backend.
 The browser shows streaming replies, expandable tool activity, earlier messages,
 and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
 The sidebar’s **Activity timeline** shows colored model, tool/command, agent-wait,
@@ -133,8 +135,9 @@ remain expandable or readable in the chat. A message sent during work steers the
 ./structure stop my-app    # explicitly stops and removes the workspace container
 ```
 
-Exiting the launcher detaches; Codex and workspace services keep running. Starting
-again attaches to that container. Rebuilds take effect after an explicit stop and
+Exiting the launcher detaches; workspace services keep running, but selected
+harnesses stop. Starting again attaches to that container and opens the menu.
+The web page cannot start an agent or keep it alive after its session ends. Rebuilds take effect after an explicit stop and
 new start. Existing foreground containers are left alone and must be stopped
 deliberately before using this lifecycle. Do not stop a workspace with unfinished
 work just to try the preview.

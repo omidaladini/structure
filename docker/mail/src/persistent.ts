@@ -35,9 +35,8 @@ async function supervise(name: string) {
   };
   launch();
 }
-await supervise('codex-engine');
 await supervise('web-server');
-console.log('Workspace services ready. Terminal exit detaches; use structure stop to stop the workspace.');
+console.log('Workspace services ready. Select a harness in the launcher to start it.');
 async function stop() {
   if (stopping) return; stopping = true;
   await rm('/tmp/structure-runtime.json', { force: true });

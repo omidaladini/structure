@@ -19,7 +19,13 @@ const OriginalDate = Date;
 globalThis.Date = class extends OriginalDate {
   constructor(...args) { super(...(args.length ? args : ['2026-09-08T12:34:00Z'])); }
 };
+let startedEnv;
+cp.execFileSync = (binary, args) => {
+  if (args?.[0] === 'inspect' && startedEnv) return JSON.stringify([{State:{Running:true},Config:{Labels:{'structure.runtime':'web-v1'},Env:startedEnv}}]);
+  throw new Error('No running test container');
+};
 cp.spawn = (binary, args) => {
+  if(args[0]==='run' && args.includes('structure.runtime=web-v1')) startedEnv=args.filter((arg,index)=>args[index-1]==='-e');
   console.log('ARGV:' + JSON.stringify(args));
   const child = new EventEmitter();
   queueMicrotask(() => child.emit('close', Number(process.env.TEST_EXIT ?? 0)));

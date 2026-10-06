@@ -263,7 +263,7 @@ function connect() {
   stream.onerror = () => {
     connection(false);
     // EventSource hides HTTP status. Check authentication without replaying sends.
-    if (!authCheck) { authCheck = true; void api('state').catch(() => {}).finally(() => setTimeout(() => authCheck = false, 5000)); }
+    if (!authCheck) { authCheck = true; void api('state').catch(error => notice(error.message)).finally(() => setTimeout(() => authCheck = false, 5000)); }
   };
   const on = (type: string, fn: (data: any)=>void) => stream!.addEventListener(type,event => { fn(JSON.parse((event as MessageEvent).data)); schedule(); });
   on('snapshot',data => {
@@ -274,6 +274,7 @@ function connect() {
     connection(data.ready);
     void refreshAgent();
     if (pending) notice('A message is awaiting delivery confirmation. Check delivery before sending it again.');
+    else notice('');
   });
   on('activitySnapshot',data=>monitor.replace(data));
   on('activity',data => monitor.update(data.at,data.row));
@@ -358,7 +359,7 @@ async function start() {
   const key = fragment.get('key');
   if (key) { history.replaceState(null,'',location.pathname); try { await api('login',{key}); } catch(e) { showLogin(); $('login-error').textContent = String(e); return; } }
   try { await api('state'); connect(); }
-  catch(e) { if (!$<HTMLDialogElement>('login').open) { notice('Codex is starting. Reconnecting automatically…'); connect(); } }
+  catch(e) { if (!$<HTMLDialogElement>('login').open) { notice(e instanceof Error ? e.message : 'Waiting for Codex.'); connect(); } }
 }
 document.addEventListener('visibilitychange',()=>{ if (!document.hidden && !$<HTMLDialogElement>('login').open) connect(); });
 window.addEventListener('online',()=>{ if (!$<HTMLDialogElement>('login').open) connect(); });

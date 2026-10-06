@@ -13,6 +13,7 @@ await build({
     "persistent",
     "attach",
     "codex-attach",
+    "codex-session",
   ].map((n) => "src/" + n + ".ts"),
   outdir: "dist",
   outExtension: { ".js": ".mjs" },
