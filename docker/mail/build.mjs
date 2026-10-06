@@ -8,6 +8,11 @@ await build({
     "hook",
     "monitor",
     "opencode-plugin",
+    "codex-engine",
+    "web-server",
+    "persistent",
+    "attach",
+    "codex-attach",
   ].map((n) => "src/" + n + ".ts"),
   outdir: "dist",
   outExtension: { ".js": ".mjs" },
@@ -18,3 +23,8 @@ await build({
   packages: "external",
   sourcemap: true,
 });
+
+await build({ entryPoints: ['web/client.ts'], outfile: 'dist/web/client.js', bundle: true, platform: 'browser', target: 'es2022', format: 'esm', minify: true });
+const { copyFile, mkdir } = await import('node:fs/promises');
+await mkdir('dist/web', { recursive: true });
+for (const file of ['index.html', 'style.css', 'icon.svg']) await copyFile('web/' + file, 'dist/web/' + file);

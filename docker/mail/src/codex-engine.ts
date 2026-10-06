@@ -1,0 +1,334 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, chmod, rm, open } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { CodexRpc } from './web/rpc.js';
+import { activeTurn, applyEvent, bounded, MAX_TURNS, type Thread } from './web/state.js';
+import { atomic, jsonFile, body, json } from './web/io.js';
+import { SendLedger } from './web/ledger.js';
+import { configure, mailboxHookCommand } from './config.js';
+import { context, rpc as mail, sleep } from './common.js';
+
+const home = process.env.CODEX_HOME || '/home/dev/.codex';
+const stateDir = join(home, 'structure-web');
+await mkdir(stateDir, { recursive: true, mode: 0o700 });
+const mainFile = join(stateDir, 'thread.json');
+const socket = process.env.STRUCTURE_CODEX_SOCKET || '/tmp/structure-codex-engine.sock';
+const endpoint = process.env.STRUCTURE_CODEX_ENDPOINT || 'ws://127.0.0.1:4545';
+const app = process.env.STRUCTURE_MAIL_APP || 'Workspace';
+const rpc = new CodexRpc();
+const threads = new Map<string, Thread>();
+const cursors = new Map<string, string | null>();
+const requests = new Map<string, any>();
+const watchedAgents = new Map<string, number>();
+const subscribers = new Set<http.ServerResponse>();
+const ledger = new SendLedger(join(stateDir, 'sends'));
+let mainId: string | null = (await jsonFile(mainFile))?.id || null;
+let ready = false, stopping = false;
+let serial = Promise.resolve();
+const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+  const next = serial.then(fn); serial = next.then(() => {}, () => {}); return next;
+};
+const admin = process.env.STRUCTURE_MAIL_ADMIN ? await context(process.env.STRUCTURE_MAIL_ADMIN) : null;
+let mailContext: any, contextFile: string | undefined;
+if (admin) {
+  const directory = await mkdtemp(join(process.env.STRUCTURE_MAIL_DIR!, 'agent-'));
+  const token = randomBytes(32).toString('hex');
+  let registration: any;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      registration = await mail(admin, 'register', { agent: 'codex', harness: 'codex', token, target: { adapter: 'codex-app-server' } });
+      break;
+    } catch (error) {
+      // An unclean container stop may leave its 30-second lease behind. Wait for
+      // expiry; never take ownership away from a live, heartbeating harness.
+      if (!String(error).includes('Mailbox already has a live owner') || attempt >= 35) throw error;
+      if (!attempt) console.log('Waiting for the previous Codex mailbox lease to expire…');
+      await sleep(1000);
+    }
+  }
+  const { run } = registration;
+  mailContext = { socket: admin.socket, token, agent: 'codex', harness: 'codex', run, directory, managedCodex: true };
+  contextFile = join(directory, 'context.json');
+  await atomic(contextFile, mailContext);
+  if (mainId) await atomic(join(directory, 'main-thread.json'), { id: mainId });
+}
+// Structure's user explicitly authorizes unattended, full-permission harnesses
+// inside Docker. Apply the same policy to browser-first and resumed sessions.
+let argv = ['codex', 'app-server', '-c', 'approval_policy="never"',
+  '-c', 'sandbox_mode="danger-full-access"', '--listen', endpoint];
+if (contextFile) argv = (await configure('codex', argv, contextFile, process.env)).argv;
+const log = await open(join(stateDir, 'engine.log'), 'a', 0o600);
+const childEnv: NodeJS.ProcessEnv = { ...process.env, STRUCTURE_MAIL_CONTEXT: contextFile, STRUCTURE_CODEX_SERVICE: '1' };
+delete childEnv.STRUCTURE_MAIL_ADMIN; delete childEnv.STRUCTURE_MAIL_MONITOR;
+const child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', log.fd, log.fd], env: childEnv });
+child.on('error', error => { console.error(error.message); void shutdown(1); });
+child.on('exit', () => { if (!stopping) void shutdown(1); });
+rpc.on('disconnect', () => { if (!stopping && ready) void shutdown(1); });
+function emit(type: string, data: unknown) {
+  const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of subscribers) {
+    if (res.writableLength > 1_000_000) { res.destroy(); subscribers.delete(res); }
+    else res.write(frame);
+  }
+}
+function snapshot() {
+  return { app, ready, mainId, threads: [...threads.values()].filter(t => relevant(t.id)), cursors: Object.fromEntries(cursors), requests: [...requests.values()].filter(r => relevant(r.params.threadId)) };
+}
+async function bind(thread: Thread) {
+  if (thread.parentThreadId || thread.ephemeral || thread.cwd !== process.cwd()) return;
+  mainId = thread.id;
+  await atomic(mainFile, { id: mainId });
+  if (mailContext) await atomic(join(mailContext.directory, 'main-thread.json'), { id: mainId });
+  emit('main', { mainId });
+}
+function relevant(id: string): boolean {
+  let candidate = threads.get(id); const seen = new Set<string>();
+  while (candidate && !seen.has(candidate.id)) {
+    if (candidate.id === mainId) return true;
+    seen.add(candidate.id); candidate = threads.get(candidate.parentThreadId || '');
+  }
+  return false;
+}
+const cursorUpdates = new Set<string>();
+async function refreshCursor(thread: Thread) {
+  if (thread.turns.length < MAX_TURNS || cursorUpdates.has(thread.id)) return;
+  cursorUpdates.add(thread.id);
+  try {
+    const page = await rpc.call('thread/turns/list', { threadId: thread.id, limit: MAX_TURNS, sortDirection: 'desc', itemsView: 'full' });
+    // Only publish a cursor for the exact oldest cached turn. A newer turn may
+    // have arrived while the authoritative history request was in flight.
+    if (page.data.at(-1)?.id === thread.turns[0]?.id) {
+      cursors.set(thread.id, page.nextCursor);
+      emit('cursor', { id: thread.id, cursor: page.nextCursor });
+    }
+  } catch (error) { console.error('History cursor refresh:', String(error)); }
+  finally { cursorUpdates.delete(thread.id); }
+}
+let stateTimer: NodeJS.Timeout | undefined;
+function reportState() {
+  if (!mailContext || stateTimer) return;
+  stateTimer = setTimeout(() => {
+    stateTimer = undefined;
+    const waiting = [...requests.values()].some(r => r.params.threadId === mainId);
+    const state = !mainId ? 'starting' : waiting ? 'waiting' : activeTurn(threads.get(mainId)) ? 'busy' : 'idle';
+    void mail(mailContext, 'state', { state, target: { session: mainId, adapter: 'codex-app-server' } }).catch(() => {});
+  }, 30);
+}
+rpc.on('event', (m: any) => {
+  const p = m.params || {};
+  if (m.id !== undefined) {
+    const id = String(m.id);
+    requests.set(id, { id, nativeId: m.id, method: m.method, params: bounded(p) });
+    if (relevant(p.threadId)) emit('request', requests.get(id));
+    reportState(); return;
+  }
+  if (m.method === 'serverRequest/resolved') {
+    requests.delete(String(p.requestId)); emit('resolved', { id: String(p.requestId) }); reportState(); return;
+  }
+  if (m.method === 'thread/started') {
+    const thread = { ...bounded(p.thread), turns: threads.get(p.thread.id)?.turns || [] } as Thread;
+    threads.set(thread.id, thread);
+    if (!thread.parentThreadId && thread.cwd === process.cwd() && (!mainId || mainId === thread.id || !threads.get(mainId)?.turns.length)) {
+      mainId = thread.id;
+      void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
+    }
+    if (relevant(thread.id)) emit('thread', thread);
+    reportState(); return;
+  }
+  const thread = threads.get(p.threadId);
+  if (!thread) return;
+  if (m.method === 'turn/started' && !thread.parentThreadId && thread.cwd === process.cwd() && mainId !== thread.id) {
+    mainId = thread.id;
+    void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
+    emit('thread', thread);
+  }
+  applyEvent(thread, m.method, p);
+  if (relevant(thread.id)) emit('native', { method: m.method, params: bounded(p) });
+  if (['turn/started', 'turn/completed'].includes(m.method)) { reportState(); void refreshCursor(thread); }
+});
+// Hook trust is an app-server thread override, not a server -c setting.
+// Carry Structure's unattended-hook policy into both creation and resume.
+async function hydrate(id: string, resume = false) {
+  const result = await rpc.call(resume ? 'thread/resume' : 'thread/read', resume ? { threadId: id, excludeTurns: true, config: { bypass_hook_trust: true } } : { threadId: id });
+  if (!threads.has(id)) threads.set(id, { ...bounded(result.thread), turns: [] });
+  const page = await rpc.call('thread/turns/list', { threadId: id, limit: 20, sortDirection: 'desc', itemsView: 'full' });
+  const thread: Thread = { ...bounded(result.thread), turns: bounded(page.data).reverse() };
+  for (const live of threads.get(id)?.turns || []) {
+    const turn = thread.turns.find(t => t.id === live.id);
+    if (!turn) { if (live.status === 'inProgress') thread.turns.push(live); continue; }
+    for (const item of live.items) {
+      const old = turn.items.find(i => i.id === item.id);
+      if (!old) { if (live.status === 'inProgress') turn.items.push(item); continue; }
+      for (const key of ['text', 'aggregatedOutput']) if (typeof item[key] === 'string' && item[key].startsWith(old[key] || '')) old[key] = item[key];
+    }
+  }
+  const changed = JSON.stringify(threads.get(id)) !== JSON.stringify(thread);
+  const cursorChanged = cursors.get(id) !== page.nextCursor;
+  threads.set(id, thread); cursors.set(id, page.nextCursor);
+  if (changed) emit('thread', thread);
+  if (cursorChanged) emit('cursor', { id, cursor: page.nextCursor });
+  return thread;
+}
+let discovering = false;
+async function discoverAgents() {
+  if (discovering || !mainId) return;
+  discovering = true;
+  const ancestor = mainId;
+  try {
+    let cursor: string | undefined;
+    do {
+      const page = await rpc.call('thread/list', { ancestorThreadId: ancestor, cursor, limit: 100,
+        sourceKinds: ['subAgent', 'subAgentReview', 'subAgentCompact', 'subAgentThreadSpawn', 'subAgentOther'] });
+      if (mainId !== ancestor) return;
+      for (const raw of page.data || []) {
+        const old = threads.get(raw.id);
+        const thread = { ...bounded(raw), turns: old?.turns || [] } as Thread;
+        threads.set(thread.id, thread);
+        // Child events need not reach every client. Poll without resuming agents.
+        if (JSON.stringify(old) !== JSON.stringify(thread)) emit('thread', thread);
+      }
+      cursor = page.nextCursor || undefined;
+    } while (cursor);
+    for (const [id, until] of watchedAgents) {
+      if (until < Date.now() || !relevant(id)) { watchedAgents.delete(id); continue; }
+      await hydrate(id).catch(error => console.error('Agent activity refresh:', String(error)));
+    }
+  } catch (error) { console.error('Agent discovery:', String(error)); }
+  finally { discovering = false; }
+}
+async function main() {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { await rpc.connect(endpoint); break; }
+    catch { if (child.exitCode !== null || attempt === 99) throw new Error('Codex did not start; inspect engine.log'); await sleep(100); }
+  }
+  if (contextFile) {
+    // Trust exactly the hooks Structure just generated. A remote TUI otherwise
+    // presents a startup review even when per-thread execution bypass is set.
+    const listed = await rpc.call('hooks/list', { cwds: [process.cwd()] });
+    const owned = listed.data.flatMap((entry: any) => entry.hooks).filter((hook: any) =>
+      hook.source === 'sessionFlags' && hook.handlerType === 'command' && hook.command === mailboxHookCommand(contextFile!));
+    if (!owned.some((h: any) => h.eventName === 'sessionStart') || !owned.some((h: any) => h.eventName === 'postToolUse'))
+      throw new Error('Structure mailbox hooks are missing from the native server');
+    const edits = owned.filter((h: any) => h.trustStatus !== 'trusted').map((h: any) => ({
+      keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`, value: h.currentHash, mergeStrategy: 'replace',
+    }));
+    if (edits.length) await rpc.call('config/batchWrite', { edits, reloadUserConfig: true });
+  }
+  if (mainId) {
+    try {
+      await hydrate(mainId, true);
+      await discoverAgents();
+    } catch (error) {
+      if (String(error).includes('no rollout found')) { mainId = null; await atomic(mainFile, { id: null }); }
+      else throw error;
+    }
+  }
+  ready = true; reportState();
+  await rm(socket, { force: true });
+  await new Promise<void>(resolve => server.listen(socket, resolve));
+  await chmod(socket, 0o600);
+  await atomic('/tmp/structure-codex-ready.json', { endpoint, socket });
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url!, 'http://local');
+    if (req.method === 'GET' && url.pathname === '/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+      subscribers.add(res); res.on('close', () => subscribers.delete(res)); return;
+    }
+    if (req.method === 'GET' && url.pathname === '/state') { json(res, 200, snapshot()); return; }
+    if (req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return; }
+    const input = await body(req);
+    const result = await exclusive(async () => {
+      if (!ready) throw new Error('Codex is reconnecting');
+      if (url.pathname === '/send') {
+        if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32_000) throw new Error('Write a message of up to 32,000 characters');
+        return ledger.run(input.id, { text: input.text, threadId: input.threadId, expectedTurnId: input.expectedTurnId || null }, async () => {
+          if (input.threadId !== mainId) throw new Error('The terminal changed conversations. Review the current chat before sending.');
+          if (!mainId) {
+            const result = await rpc.call('thread/start', { cwd: process.cwd(), config: { bypass_hook_trust: true } });
+            const thread = { ...result.thread, turns: [] }; threads.set(thread.id, thread); await bind(thread);
+          }
+          const turn = activeTurn(threads.get(mainId!));
+          if ((input.expectedTurnId || null) !== (turn?.id || null)) throw new Error('Codex changed state. Review the latest messages and send again.');
+          const args = { threadId: mainId, clientUserMessageId: input.id, input: [{ type: 'text', text: input.text, text_elements: [] }] };
+          return turn ? rpc.call('turn/steer', { ...args, expectedTurnId: turn.id }) : rpc.call('turn/start', args);
+        });
+      }
+      if (url.pathname === '/interrupt') {
+        if (input.threadId !== mainId || input.turnId !== activeTurn(threads.get(mainId!))?.id) throw new Error('This turn is no longer active');
+        return rpc.call('turn/interrupt', { threadId: mainId, turnId: input.turnId });
+      }
+      if (url.pathname === '/answer') {
+        const pending = requests.get(input.id);
+        if (!pending || pending.params.threadId !== mainId) throw new Error('This question is no longer pending in the main conversation');
+        if (pending.method !== 'item/tool/requestUserInput') throw new Error('This request needs the native Codex terminal');
+        const answers: any = {};
+        for (const q of pending.params.questions || []) {
+          const values = input.answers?.[q.id];
+          if (!Array.isArray(values) || !values.length || values.some((v: any) => typeof v !== 'string' || v.length > 8000)) throw new Error('Answer each question');
+          answers[q.id] = { answers: values };
+        }
+        rpc.respond(pending.nativeId, { answers });
+        requests.delete(input.id); emit('resolved', { id: input.id }); reportState();
+        return { submitted: true };
+      }
+      if (url.pathname === '/history') {
+        if (!relevant(input.threadId)) throw new Error('Unknown conversation');
+        return bounded(await rpc.call('thread/turns/list', { threadId: input.threadId, cursor: input.cursor, limit: 20, sortDirection: 'desc', itemsView: 'full' }));
+      }
+      if (url.pathname === '/agent') {
+        if (!relevant(input.threadId) || input.threadId === mainId) throw new Error('Unknown agent');
+        watchedAgents.set(input.threadId, Date.now() + 30_000);
+        return await hydrate(input.threadId);
+      }
+      throw new Error('Unknown operation');
+    });
+    json(res, 200, result);
+  } catch (error) { json(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
+});
+const heartbeat = setInterval(() => { for (const res of subscribers) res.write(': heartbeat\n\n'); }, 15_000);
+const agentTimer = setInterval(() => { if (ready && subscribers.size) void discoverAgents(); }, 3000);
+let polling = false;
+const mailboxTimer = setInterval(async () => {
+  if (polling || !mailContext) return;
+  polling = true;
+  try {
+    try { await mail(mailContext, 'heartbeat', { delivery_error: null }); }
+    catch (error) {
+      if (!String(error).includes('Mailbox session expired')) throw error;
+      // Reconnect only this token's current owner; the mailbox service rejects
+      // superseded registrations, so an old engine cannot steal a newer run.
+      await mail(mailContext, 'register_agent');
+      reportState();
+    }
+    if (!ready || !mainId) return;
+    if (activeTurn(threads.get(mainId)) || requests.size) return;
+    const wake = await mail(mailContext, 'wake');
+    if (!wake) return;
+    try {
+      await exclusive(async () => {
+        if (activeTurn(threads.get(mainId!)) || requests.size) throw new Error('Codex became busy; wake deferred');
+        await rpc.call('turn/start', { threadId: mainId, input: [{ type: 'text', text: wake.text, text_elements: [] }] });
+      });
+      await mail(mailContext, 'wake_result', { generation: wake.generation });
+    } catch(error) { await mail(mailContext, 'wake_result', { generation: wake.generation, error: String(error) }); }
+  } catch {} finally { polling = false; }
+}, 1000);
+async function shutdown(code = 0) {
+  if (stopping) return; stopping = true; ready = false;
+  clearInterval(heartbeat); clearInterval(mailboxTimer); clearInterval(agentTimer); clearTimeout(stateTimer);
+  for (const res of subscribers) res.end();
+  server.close(); rpc.close(); child.kill('SIGTERM');
+  await Promise.race([new Promise(r => child.once('exit', r)), sleep(2500)]);
+  child.kill('SIGKILL');
+  if (mailContext) await mail(mailContext, 'unregister_agent').catch(() => {});
+  await rm('/tmp/structure-codex-ready.json', { force: true });
+  await log.close(); process.exit(code);
+}
+for (const signal of ['SIGTERM','SIGINT'] as const) process.on(signal, () => void shutdown());
+process.on('uncaughtException', error => { console.error(error); void shutdown(1); });
+main().catch(error => { console.error(error); void shutdown(1); });

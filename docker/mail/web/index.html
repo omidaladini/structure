@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf9f6"><meta name="color-scheme" content="light dark">
+<title>Codex · Structure</title><link rel="icon" href="/codex/icon.svg"><link rel="stylesheet" href="/codex/style.css">
+<script type="module" src="/codex/client.js"></script>
+</head>
+<body>
+<div id="shell">
+<header class="topbar">
+<button id="menu" class="icon-button" aria-label="Open conversation and agents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h16"/></svg></button>
+<div class="identity"><span class="wordmark">Codex <span class="slash">/</span> <span id="app-name">Structure</span></span><span id="connection" class="connection" role="status"><i></i>Connecting</span></div>
+<div class="brand" aria-label="Structure"><img src="/codex/icon.svg" alt="" width="26" height="26"></div>
+</header>
+<main id="scroll" tabindex="-1" aria-label="Conversation">
+<div id="conversation">
+<button id="older" class="quiet-button" hidden>Load earlier messages</button>
+<section id="welcome" class="welcome"><div class="emblem"><img src="/codex/icon.svg" alt="" width="42" height="42"></div><p class="eyebrow">YOUR WORKSPACE, WITH YOU</p><h1>Where were we?</h1><p>Your Codex conversation lives here.<br>Pick up right where you left off.</p></section>
+<div id="view-heading" class="view-heading" hidden><span class="eyebrow">SUB-AGENT</span><h1 id="view-name"></h1><span id="view-status"></span></div>
+<div id="messages"></div>
+<div id="questions"></div>
+<div id="working" class="working" hidden><span class="spark">✳</span><span>Codex is working</span></div>
+<div id="bottom"></div>
+</div>
+</main>
+<button id="jump" class="jump icon-button" aria-label="Jump to latest message" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
+<footer class="composer-area">
+<div id="notice" class="notice" role="status" hidden></div>
+<div id="pending-actions" hidden><button id="check-delivery" class="quiet-button">Check delivery</button><button id="dismiss-pending" class="quiet-button">Keep text as draft</button></div>
+<div id="readonly" hidden>Viewing a sub-agent <button id="return-main" class="quiet-button">Back to Codex ↗</button></div>
+<form id="compose" class="composer">
+<label for="message" class="sr-only">Message Codex</label>
+<textarea id="message" rows="1" maxlength="32000" placeholder="Message Codex…" enterkeyhint="enter" spellcheck="true"></textarea>
+<div class="composer-tools"><span id="composer-label">One conversation. Wherever you are.</span><div class="send-controls"><button id="stop" type="button" class="icon-button stop" aria-label="Stop current turn" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button><button id="send" class="send icon-button" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></div>
+</form>
+<div class="footer-note">STRUCTURE <span>·</span> Your workspace stays with Codex.</div>
+</footer>
+</div>
+<div id="scrim" hidden></div>
+<aside id="drawer" aria-label="Conversation and agents" inert>
+<div class="drawer-heading"><span>In this conversation</span><button id="close-drawer" class="icon-button" aria-label="Close sidebar">×</button></div>
+<nav id="agents"></nav><div class="drawer-foot"><img src="/codex/icon.svg" alt="" width="19" height="19"><span>Structure<span class="drawer-subtitle">A little closer to your workspace.</span></span></div>
+</aside>
+<dialog id="login"><div class="emblem"><img src="/codex/icon.svg" alt="" width="38" height="38"></div><h2>Your private workspace</h2><p>Open the access link from <code>structure web &lt;app&gt;</code>, or paste its access key below.</p><form id="login-form"><label for="key" class="sr-only">Access key</label><input id="key" type="password" autocomplete="off" placeholder="Access key" required><button class="primary" type="submit">Connect to Codex <span>↗</span></button><p id="login-error" role="status"></p></form></dialog>
+</body>
+</html>

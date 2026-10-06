@@ -1,0 +1,53 @@
+import { execFileSync } from 'node:child_process';
+import { findDocker, dockerEnv, getPortForApp, runDocker, runDockerCapture } from '../docker.js';
+import { loadConfig } from '../config.js';
+import { tunnelConfig } from '../tunnel/config.js';
+export const webPort = (app: string) => getPortForApp(app) + 10_000;
+function containerName(name: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) throw new Error('Invalid app name');
+  return `structure-${name}`;
+}
+export function inspectWorkspace(docker: string, name: string): any {
+  try { return JSON.parse(execFileSync(docker, ['inspect', containerName(name)], { encoding: 'utf8', stdio: ['ignore','pipe','ignore'], env: dockerEnv(docker) }))[0]; }
+  catch { return null; }
+}
+export async function launchWorkspace(docker: string, args: string[], name: string, launcher: unknown) {
+  const container = containerName(name);
+  const existing = inspectWorkspace(docker, name);
+  if (existing && existing.Config?.Labels?.['structure.runtime'] !== 'web-v1') {
+    throw new Error(`${container} is an existing foreground workspace. Leave its work running; stop it deliberately before launching the new persistent workspace.`);
+  }
+  if (!existing) {
+    const result = await runDockerCapture(docker, args);
+    if (result.exitCode) throw new Error(result.stderr || 'Could not start workspace');
+  } else if (!existing.State.Running) {
+    const result = await runDockerCapture(docker, ['start', container]);
+    if (result.exitCode) throw new Error(result.stderr || 'Could not restart workspace');
+  }
+  console.log(`Codex chat: http://localhost:${webPort(name)}/codex/ (private link: structure web ${name})`);
+  console.log(`Exit detaches. Stop services with: structure stop ${name}`);
+  runDocker(docker, ['exec', '-it', '--user', 'dev', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`, container, 'node', '/usr/local/lib/structure/mail/dist/attach.mjs']);
+}
+export async function stopWorkspace(name: string) {
+  const docker = await findDocker(), container = containerName(name);
+  const current = inspectWorkspace(docker, name);
+  if (!current) throw new Error('Workspace is not running');
+  if (current.Config?.Labels?.['structure.runtime'] !== 'web-v1') throw new Error('This is a foreground workspace. Exit its original launcher to stop it.');
+  const stopped = await runDockerCapture(docker, ['stop', '--time', '20', container]);
+  if (stopped.exitCode) throw new Error(stopped.stderr);
+  const removed = await runDockerCapture(docker, ['rm', container]);
+  if (removed.exitCode) throw new Error(removed.stderr);
+  console.log(`Stopped ${name}. Project files, database and Codex history are saved.`);
+}
+export async function workspaceWeb(name: string) {
+  const docker = await findDocker();
+  const current = inspectWorkspace(docker, name);
+  if (!current?.State?.Running || current.Config?.Labels?.['structure.runtime'] !== 'web-v1') throw new Error(`Start the new workspace first: structure start ${name}`);
+  const result = await runDockerCapture(docker, ['exec','--user','dev',containerName(name),'node','-e',
+    'process.stdout.write(require("fs").readFileSync(require("path").join(process.env.CODEX_HOME || "/home/dev/.codex", "structure-web/access-key"), "utf8").trim())']);
+  if (result.exitCode || !/^[a-f0-9]{64}$/.test(result.stdout)) throw new Error('Web service is starting. Try again shortly.');
+  const suffix = `/codex/#key=${result.stdout}`;
+  console.log(`Private local link:\nhttp://localhost:${webPort(name)}${suffix}`);
+  const config = loadConfig();
+  if (config.cloudflare) console.log(`\nPrivate mobile link (requires the tunnel):\nhttps://${name}.${tunnelConfig(config).domain}${suffix}`);
+}

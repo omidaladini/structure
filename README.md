@@ -107,6 +107,49 @@ uses the desktop app on macOS or Windows. Structure does not start a Codex remot
 daemon automatically, and this credential fix does not certify phone history
 synchronization.
 
+## Codex web chat (preview)
+
+New interactive workspaces keep one Codex app-server running independently of its
+terminal pane. The native Codex tab and `/codex/` web chat share that conversation.
+The browser shows streaming replies, expandable tool activity, earlier messages,
+and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
+Agent activity refreshes while the browser is open without resuming completed agents.
+Commands show their outcome and duration; tool results, code blocks, and live plans
+remain expandable or readable in the chat. A message sent during work steers the active turn.
+
+```sh
+./structure start my-app
+./structure web my-app     # prints private browser links
+./structure stop my-app    # explicitly stops and removes the workspace container
+```
+
+Exiting the launcher detaches; Codex and workspace services keep running. Starting
+again attaches to that container. Rebuilds take effect after an explicit stop and
+new start. Existing foreground containers are left alone and must be stopped
+deliberately before using this lifecycle. Do not stop a workspace with unfinished
+work just to try the preview.
+
+The local chat port is the app's stable port plus 10000, bound to host loopback.
+With the updated Structure tunnel router, the mobile URL is
+`https://<app>.<configured-domain>/codex/`; other paths still serve the app.
+The private link signs the browser in and is a credential: share it only with
+someone who may operate that workspace. Codex provider credentials stay in the
+container's app-specific home. Tunnel access protection remains in place.
+
+The Codex service runs with `approval_policy="never"` and
+`sandbox_mode="danger-full-access"`, matching Structure's other unattended harnesses
+inside Docker. It can execute commands and change mounted files without permission
+prompts, including when only the browser is connected. Ordinary clarification
+questions can still be answered in chat. Unsupported native interactions refer to
+the terminal.
+
+History survives engine restarts, but running commands are not recovered as live
+processes. Uncertain sends are not replayed automatically; the UI keeps the draft
+and offers delivery checking. The native TUI owns conversation navigation; selecting
+another root is reflected when work starts there. Browser sub-agent views are read-only.
+Leaving All closes its Claude and OpenCode panes; the persistent Codex engine continues.
+This is a text-chat preview, not a replacement for every native TUI interaction.
+
 ## Usage
 
 ### Create an app

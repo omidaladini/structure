@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# A Docker restart keeps /tmp. Never let a new terminal attach using the previous
+# supervisor's mailbox socket while database/app setup is still running.
+if [ "${STRUCTURE_PERSISTENT:-}" = "1" ]; then
+  rm -f /tmp/structure-runtime.json /tmp/structure-codex-ready.json
+fi
+
 # On Debian the PostgreSQL binaries (pg_ctl, initdb, pg_isready) live under
 # /usr/lib/postgresql/<version>/bin rather than on the default PATH. Add them so
 # the commands below resolve. gosu/su-exec preserves this exported PATH when

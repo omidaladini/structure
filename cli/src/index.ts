@@ -1,3 +1,4 @@
+import { stopWorkspace, workspaceWeb } from './commands/workspace.js';
 import { runHarness } from './commands/harness.js';
 import { getHarness } from './harness.js';
 import { codexApp } from './commands/codex.js';
@@ -21,7 +22,9 @@ if (!command) {
   ./structure init             - Create ~/.structure/ with config
   ./structure new <app>        - Create new app
   ./structure lib <name>       - Create new library
-  ./structure start <app>      - Keep a container running with a harness selection menu
+  ./structure start <app>      - Start or attach to a persistent workspace
+  ./structure stop <app>       - Stop the workspace (keep files and history)
+  ./structure web <app>        - Show the private Codex chat link
   ./structure run <app>        - Run app (executes run.sh)
   ./structure claude <app> [args] - Run Claude in sandboxed container (remote session on by default; --no-remote to disable)
   ./structure codex <app> [args] - Run Codex in sandboxed container
@@ -38,6 +41,13 @@ if (!command) {
 }
 
 switch (command) {
+  case 'web':
+  case 'stop':
+    try {
+      if (!name) throw new Error('App name required');
+      await (command === 'web' ? workspaceWeb(name) : stopWorkspace(name));
+    } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+    break;
   case 'tunnel':
     try { await tunnel(process.argv.slice(3)); }
     catch (error) { console.error(`Error: ${(error as Error).message}`); process.exitCode = 1; }

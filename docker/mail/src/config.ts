@@ -13,15 +13,15 @@ const toml = (value: unknown): string =>
           .join(",") +
         "}"
       : JSON.stringify(value);
+export const mailboxHookCommand = (file: string) =>
+  [process.execPath, join(base, "hook.mjs"), file].map(shell).join(" ");
 export async function configure(
   harness: string,
   argv: string[],
   file: string,
   env: NodeJS.ProcessEnv,
 ) {
-  const hook = [process.execPath, join(base, "hook.mjs"), file]
-    .map(shell)
-    .join(" ");
+  const hook = mailboxHookCommand(file);
   const hooks: Record<string, any> = {};
   for (const name of [
     "SessionStart",
@@ -92,16 +92,15 @@ export async function configure(
     };
   }
   if (harness === "codex") {
-    const extra = [
-      ...(argv.includes("--dangerously-bypass-hook-trust")
-        ? []
-        : ["--dangerously-bypass-hook-trust"]),
-      "-c",
-      `mcp_servers.structure_mail=${toml(bridge)}`,
-    ];
+    const trust = argv[1] === "app-server" || argv.includes("--dangerously-bypass-hook-trust")
+      ? [] : ["--dangerously-bypass-hook-trust"];
+    const extra = ["-c", `mcp_servers.structure_mail=${toml(bridge)}`];
     for (const [event, value] of Object.entries(hooks))
       extra.push("-c", `hooks.${event}=${toml(value)}`);
-    return { argv: [argv[0], ...extra, ...argv.slice(1)], env };
+    // app-server has its own -c parser. Root-level -c options are accepted by
+    // the CLI but do not populate this subcommand's effective configuration.
+    const split = argv[1] === "app-server" ? 2 : 1;
+    return { argv: [argv[0], ...trust, ...argv.slice(1, split), ...extra, ...argv.slice(split)], env };
   }
   const existing = env.OPENCODE_CONFIG_CONTENT
     ? JSON.parse(env.OPENCODE_CONFIG_CONTENT)

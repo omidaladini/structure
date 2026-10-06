@@ -55,6 +55,7 @@ RUN apk add --no-cache python3 make g++
 COPY mail/package.json mail/package-lock.json /usr/local/lib/structure/mail/
 RUN cd /usr/local/lib/structure/mail && npm ci
 COPY mail/src/ /usr/local/lib/structure/mail/src/
+COPY mail/web/ /usr/local/lib/structure/mail/web/
 COPY mail/build.mjs /usr/local/lib/structure/mail/
 RUN cd /usr/local/lib/structure/mail && npm run build && npm prune --omit=dev
 

@@ -78,8 +78,9 @@ child = spawn(process.argv[2], process.argv.slice(3), {
 for (const signal of ["SIGTERM", "SIGHUP"] as const)
   process.on(signal, () => {
     ending = true;
+    // Keep the mailbox available while the owned runtime unregisters agents.
+    // The normal child-exit path below then stops the daemon and PostgreSQL.
     child.kill(signal);
-    daemon.kill(signal);
   });
 process.on("SIGINT", () => {}); // Foreground child handles terminal Ctrl-C.
 const code = await new Promise<number>((resolve) => {

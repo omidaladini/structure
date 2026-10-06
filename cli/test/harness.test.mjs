@@ -177,7 +177,10 @@ test('interactive launches mount configured harnesses and return through the lau
     const result = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp', [['--model', 'example']]);
     assert.equal(result.status, 0, result.stderr);
     assert(result.argv.includes('--init'));
-    assert.deepEqual(result.argv.slice(-2), ['node', '/usr/local/lib/structure/launcher.mjs']);
+    assert.deepEqual(result.argv.slice(-2), ['node', '/usr/local/lib/structure/mail/dist/persistent.mjs']);
+    assert(result.argv.includes('-d'));
+    assert(!result.argv.includes('--rm'));
+    assert(result.argv.some(a => /^127\.0\.0\.1:18[0-9]{3}:4546$/.test(a)));
     const value = result.argv.find(a => a.startsWith('STRUCTURE_LAUNCHER_CONFIG='));
     const menu = JSON.parse(value.slice(value.indexOf('=') + 1));
     assert.deepEqual(menu.initial, ['codex', '--dangerously-bypass-approvals-and-sandbox', '--model', 'example']);

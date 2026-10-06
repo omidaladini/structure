@@ -59,7 +59,10 @@ export async function startRouter(appsDir: string, domain: string) {
     if (!name) return;
     // Fresh directory snapshots also recognize newly created apps without a
     // platform-specific watcher, Docker events, or Cloudflare reconfiguration.
-    return (await appRoutes(appsDir)).get(name);
+    const port = (await appRoutes(appsDir)).get(name);
+    const path = (req.url || '/').split('?')[0];
+    if (port && (path === '/codex' || path.startsWith('/codex/'))) return port + 10_000;
+    return port;
   };
   const server = createServer(async (req, res) => {
     let port: number | undefined;

@@ -44,3 +44,14 @@ test("OpenCode keeps existing providers, plugins, and MCP servers; Codex keeps i
   assert(codex.argv.some(arg => arg.startsWith("hooks.PostToolUse=")));
   assert(!codex.argv.some(arg => arg.startsWith("hooks.PostToolUseFailure=")));
 });
+
+
+test("Codex app-server receives mailbox overrides in its subcommand arguments", async () => {
+  const result = await configure("codex", ["codex", "app-server", "-c", 'approval_policy="never"', "--listen", "ws://127.0.0.1:4545"], "/tmp/context.json", {});
+  const subcommand = result.argv.indexOf("app-server");
+  assert.equal(subcommand, 1);
+  assert(!result.argv.includes("--dangerously-bypass-hook-trust"));
+  assert(result.argv.findIndex(arg => arg.startsWith("mcp_servers.structure_mail=")) > subcommand);
+  assert(result.argv.findIndex(arg => arg.startsWith("hooks.SessionStart=")) > subcommand);
+  assert(result.argv.includes('approval_policy="never"'));
+});

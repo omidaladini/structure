@@ -290,3 +290,19 @@ process.exitCode=await runForeground(${JSON.stringify(fake)},${JSON.stringify(di
   await assert.rejects(http(Number(port),'foreground-test.app.example.com'),/ECONNREFUSED/);
   assert(!(await readdir(dir)).some(name=>name.startsWith('runtime-')));
 });
+
+
+test('Codex chat routes separately while preserving the app site and request path', async t => {
+  const dir = await directory(t), name = 'web-route-test';
+  await mkdir(join(dir, name));
+  for (const [offset, label] of [[0, 'app'], [10000, 'chat']]) {
+    const origin = createServer((req, res) => res.end(label + ':' + req.url));
+    await new Promise((resolve, reject) => { origin.once('error', reject); origin.listen(getPortForApp(name) + offset, '127.0.0.1', resolve); });
+    t.after(() => new Promise(resolve => { origin.close(resolve); origin.closeAllConnections(); }));
+  }
+  const router = await startRouter(dir, config.domain); t.after(() => router.close());
+  for (const path of ['/codex', '/codex?from=phone', '/codex/', '/codex/api/events'])
+    assert.equal((await http(router.port, `${name}.${config.domain}`, path)).body, 'chat:' + path);
+  for (const path of ['/', '/api', '/codex-other'])
+    assert.equal((await http(router.port, `${name}.${config.domain}`, path)).body, 'app:' + path);
+});

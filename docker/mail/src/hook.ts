@@ -11,6 +11,11 @@ for await (const c of process.stdin) {
 const event = JSON.parse(raw);
 const isClaude = ctx.harness === "claude";
 try {
+  if (!isClaude && (ctx as any).managedCodex) {
+    const main = JSON.parse(await readFile(join(ctx.directory!, 'main-thread.json'), 'utf8').catch(() => '{}'));
+    if (main.id && event.session_id !== main.id) process.exit(0);
+    if (!['SessionStart', 'PostToolUse', 'PostToolUseFailure'].includes(event.hook_event_name)) process.exit(0);
+  }
   // Background subagents share these hooks, but do not own the parent TUI state.
   if (isClaude && event.agent_id) {
     await lifecycleLog(ctx, { event: event.hook_event_name, result: "ignored-subagent" });
@@ -69,8 +74,10 @@ try {
     const target: Record<string, unknown> = { session: event.session_id };
     const socket = process.env.CODEX_APP_SERVER_CONTROL_SOCKET;
     if (socket) target.socket = socket;
-    if (kind === "SessionStart") await rpc(ctx, "register_agent");
-    await reportState(ctx, state, target, kind === "Notification" ? `Notification:${event.notification_type}` : kind);
+    if (!(ctx as any).managedCodex) {
+      if (kind === "SessionStart") await rpc(ctx, "register_agent");
+      await reportState(ctx, state, target, kind === "Notification" ? `Notification:${event.notification_type}` : kind);
+    }
     if (kind === "SessionStart") {
       const specific: Record<string, unknown> = {
         hookEventName: "SessionStart",
