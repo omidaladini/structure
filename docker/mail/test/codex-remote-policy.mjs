@@ -34,7 +34,7 @@ try{
   await until(async()=>{const r=await rpc('thread/read',{threadId:id,includeTurns:true});thread=r.thread;return thread.turns.length>beforeTurns && thread.turns.at(-1)?.status==='completed'});
   const content=await readFile(thread.path,'utf8');const context=content.split('\n').filter(Boolean).map(l=>JSON.parse(l)).filter(v=>v.type==='turn_context').at(-1).payload;
   assert.equal(context.approval_policy,'never');assert.equal(context.sandbox_policy.type,'danger-full-access');
-  const state=await new Promise((resolve,reject)=>http.get({socketPath:root+'/state.sock',path:'/state'},r=>{let s='';r.on('data',d=>s+=d);r.on('end',()=>resolve(JSON.parse(s)))}).on('error',reject));
+  const state=await until(async()=>{const value=await new Promise((resolve,reject)=>http.get({socketPath:root+'/state.sock',path:'/state'},r=>{let s='';r.on('data',d=>s+=d);r.on('end',()=>resolve(JSON.parse(s)))}).on('error',reject));return value.threads.find(t=>t.id===id)?.turns.some(t=>t.status==='completed')?value:null;});
   assert.equal(state.mainId,id,'Temporary internal thread replaced the main conversation');
   assert(state.threads.find(t=>t.id===id)?.turns.some(t=>t.status==='completed'),'Engine missed TUI-created conversation events');
   tui.kill();await sleep(500);tui=null;
