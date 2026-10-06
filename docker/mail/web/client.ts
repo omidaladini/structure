@@ -209,8 +209,7 @@ function renderAgents() {
     button.setAttribute('aria-current', (selected || mainId) === t.id ? 'page' : 'false');
     button.append(text);
     button.onclick = async () => {
-      if(monitor.visible){monitor.selectAgent(t.id);closeDrawer();return;}
-      selected = t.id || null; closeDrawer(); schedule();
+      selected = t.id || null; showMonitor(false); schedule();
       void refreshAgent();
     };
     fragment.append(button);
