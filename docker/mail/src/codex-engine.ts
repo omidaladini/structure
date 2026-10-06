@@ -33,6 +33,7 @@ const revisions = new Map<string, number>();
 let activitySaving = Promise.resolve();
 let mainId: string | null = (await jsonFile(mainFile))?.id || null;
 let ready = false, stopping = false;
+const subscribedMainThreads = new Set<string>();
 let serial = Promise.resolve();
 const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
   const next = serial.then(fn); serial = next.then(() => {}, () => {}); return next;
@@ -153,7 +154,7 @@ rpc.on('event', (m: any) => {
   if (m.method === 'thread/started') {
     const thread = { ...bounded(p.thread), turns: threads.get(p.thread.id)?.turns || [] } as Thread;
     threads.set(thread.id, thread);
-    if (!thread.parentThreadId && thread.cwd === process.cwd() && (!mainId || mainId === thread.id || !threads.get(mainId)?.turns.length)) {
+    if (!thread.ephemeral && !thread.parentThreadId && thread.cwd === process.cwd() && (!mainId || mainId === thread.id || !threads.get(mainId)?.turns.length)) {
       mainId = thread.id;
       void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
     }
@@ -163,7 +164,7 @@ rpc.on('event', (m: any) => {
   }
   const thread = threads.get(p.threadId);
   if (!thread) return;
-  if (m.method === 'turn/started' && !thread.parentThreadId && thread.cwd === process.cwd() && mainId !== thread.id) {
+  if (m.method === 'turn/started' && !thread.ephemeral && !thread.parentThreadId && thread.cwd === process.cwd() && mainId !== thread.id) {
     mainId = thread.id;
     void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
     emit('thread', thread);
@@ -177,8 +178,9 @@ rpc.on('event', (m: any) => {
 // Hook trust is an app-server thread override, not a server -c setting.
 // Carry Structure's unattended-hook policy into both creation and resume.
 async function hydrate(id: string, resume = false) {
-  const result = await rpc.call(resume ? 'thread/resume' : 'thread/read', resume ? { threadId: id, excludeTurns: true, config: { bypass_hook_trust: true } } : { threadId: id });
+  const result = await rpc.call(resume ? 'thread/resume' : 'thread/read', resume ? { threadId: id, excludeTurns: true, approvalPolicy: 'never', sandbox: 'danger-full-access', config: { bypass_hook_trust: true } } : { threadId: id });
   if (!threads.has(id)) threads.set(id, { ...bounded(result.thread), turns: [] });
+  if (resume) subscribedMainThreads.add(id);
   const page = await rpc.call('thread/turns/list', { threadId: id, limit: 20, sortDirection: 'desc', itemsView: 'full' });
   const thread: Thread = { ...bounded(result.thread), turns: bounded(page.data).reverse() };
   for (const live of threads.get(id)?.turns || []) {
@@ -231,6 +233,12 @@ async function main() {
     try { await rpc.connect(endpoint); break; }
     catch { if (child.exitCode !== null || attempt === 99) throw new Error('Codex did not start; inspect engine.log'); await sleep(100); }
   }
+  // Remote TUI new-thread requests use the client home's defaults, not only
+  // app-server argv. This is the app-specific Docker home, never host Codex.
+  await rpc.call('config/batchWrite', { edits: [
+    { keyPath: 'approval_policy', value: 'never', mergeStrategy: 'replace' },
+    { keyPath: 'sandbox_mode', value: 'danger-full-access', mergeStrategy: 'replace' },
+  ], reloadUserConfig: true });
   if (contextFile) {
     // Trust exactly the hooks Structure just generated. A remote TUI otherwise
     // presents a startup review even when per-thread execution bypass is set.
@@ -272,18 +280,28 @@ const server = http.createServer(async (req, res) => {
     const input = await body(req);
     const result = await exclusive(async () => {
       if (!ready) throw new Error('Codex is reconnecting');
+      if (url.pathname === '/prepare-attach') {
+        const id = input.threadId || mainId;
+        if (id) {
+          const { thread } = await rpc.call('thread/read', { threadId: id });
+          if (thread.cwd !== process.cwd() || thread.parentThreadId) throw new Error('Not a main conversation in this workspace');
+          await hydrate(id, true);
+          await rpc.call('thread/settings/update', { threadId: id, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
+        }
+        return { ready: true };
+      }
       if (url.pathname === '/send') {
         if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32_000) throw new Error('Write a message of up to 32,000 characters');
         return ledger.run(input.id, { text: input.text, threadId: input.threadId, expectedTurnId: input.expectedTurnId || null }, async () => {
           if (input.threadId !== mainId) throw new Error('The terminal changed conversations. Review the current chat before sending.');
           if (!mainId) {
-            const result = await rpc.call('thread/start', { cwd: process.cwd(), config: { bypass_hook_trust: true } });
+            const result = await rpc.call('thread/start', { cwd: process.cwd(), approvalPolicy: 'never', sandbox: 'danger-full-access', config: { bypass_hook_trust: true } });
             const thread = { ...result.thread, turns: [] }; threads.set(thread.id, thread); await bind(thread);
           }
           const turn = activeTurn(threads.get(mainId!));
           if ((input.expectedTurnId || null) !== (turn?.id || null)) throw new Error('Codex changed state. Review the latest messages and send again.');
           const args = { threadId: mainId, clientUserMessageId: input.id, input: [{ type: 'text', text: input.text, text_elements: [] }] };
-          return turn ? rpc.call('turn/steer', { ...args, expectedTurnId: turn.id }) : rpc.call('turn/start', args);
+          return turn ? rpc.call('turn/steer', { ...args, expectedTurnId: turn.id }) : rpc.call('turn/start', { ...args, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
         });
       }
       if (url.pathname === '/interrupt') {
@@ -331,6 +349,9 @@ const activityTimer = setInterval(async () => {
     for (let offset=0; offset<candidates.length; offset+=4) await Promise.all(candidates.slice(offset,offset+4).map(async thread => {
       const revision = revisions.get(thread.id) || 0;
       try {
+        // A TUI-created main thread broadcasts status but needs a subscription
+        // before this client receives its turns, tokens and approval requests.
+        if (thread.id === mainId && !subscribedMainThreads.has(thread.id)) await hydrate(thread.id, true);
         if (thread.parentThreadId) {
           const page = await rpc.call('thread/turns/list',{threadId:thread.id,limit:1,sortDirection:'desc',itemsView:'full'},3000);
           if ((revisions.get(thread.id) || 0) !== revision) return;
@@ -373,7 +394,7 @@ const mailboxTimer = setInterval(async () => {
     try {
       await exclusive(async () => {
         if (activeTurn(threads.get(mainId!)) || requests.size) throw new Error('Codex became busy; wake deferred');
-        await rpc.call('turn/start', { threadId: mainId, input: [{ type: 'text', text: wake.text, text_elements: [] }] });
+        await rpc.call('turn/start', { threadId: mainId, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' }, input: [{ type: 'text', text: wake.text, text_elements: [] }] });
       });
       await mail(mailContext, 'wake_result', { generation: wake.generation });
     } catch(error) { await mail(mailContext, 'wake_result', { generation: wake.generation, error: String(error) }); }
