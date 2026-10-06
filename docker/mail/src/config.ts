@@ -107,6 +107,7 @@ export async function configure(
     : {};
   const overlay = {
     ...existing,
+    model: existing.model || "openrouter/moonshotai/kimi-k3",
     mcp: {
       ...existing.mcp,
       structure_mail: {
@@ -124,12 +125,16 @@ export async function configure(
       "file://" + join(base, "opencode-plugin.mjs"),
     ],
   };
+  const modelFlag = argv.findIndex(arg => arg === "--model" || arg === "-m");
+  const model = argv.find(arg => arg.startsWith("--model="))?.slice(8) || (modelFlag >= 0 ? argv[modelFlag + 1] : overlay.model);
   return {
     argv,
     env: {
       ...env,
       OPENCODE_CONFIG_CONTENT: JSON.stringify(overlay),
       STRUCTURE_MAIL_CONTEXT: file,
+      STRUCTURE_OPENCODE_BOOTSTRAP: argv.some(arg => /^(--session(?:=|$)|-s$|--continue$|-c$|--prompt(?:=|$))/.test(arg)) ? "0" : "1",
+      STRUCTURE_OPENCODE_MODEL: model,
     },
   };
 }

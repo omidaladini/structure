@@ -230,6 +230,12 @@ credentials are not hidden from other processes running as `dev`. Strong mailbox
 confidentiality and integrity require separate protected execution identities and
 service/database access, beyond the API checks.
 
+Ordinary OpenCode launches prepare and select an empty chat immediately, using
+**OpenRouter / Kimi K3** (`openrouter/moonshotai/kimi-k3`) by default. The mailbox
+can wake this chat before the first manual prompt. Preparing it makes no model
+request. Explicit `--model` choices, session resumes, and startup prompts remain
+native; resumes do not create an extra chat.
+
 Claude uses a native wake hook, OpenCode uses its session API, and Codex uses a
 PTY wrapper that waits for an idle, empty composer. A draft, dialog, or unrecognized
 prompt defers Codex delivery. Notifications coalesce and retries are bounded;

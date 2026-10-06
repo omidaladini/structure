@@ -6,10 +6,32 @@ export default async function mailPlugin({ client }: any) {
     waiting = false,
     busy = false;
   let pending = false;
+  let startup = process.env.STRUCTURE_OPENCODE_BOOTSTRAP === "1";
+  let created: string | undefined;
+  const modelName = process.env.STRUCTURE_OPENCODE_MODEL || "openrouter/moonshotai/kimi-k3";
+  const slash = modelName.indexOf("/");
+  const model = { providerID: modelName.slice(0, slash), id: modelName.slice(slash + 1) };
   const timer = setInterval(async () => {
-    if (pending || !session || waiting || busy) return;
+    if (pending || waiting || busy) return;
     pending = true;
     try {
+      if (startup) {
+        // Defer until plugin initialization has returned: SDK requests during
+        // initialization can otherwise wait on the plugin itself.
+        if (!session) {
+          const response = await client.session.create({ body: { title: "Structure / " + (process.env.STRUCTURE_MAIL_APP || "Workspace"), model } });
+          if (response.error || typeof response.data?.id !== "string" || !response.data.id) throw new Error("OpenCode session creation failed");
+          created = String(response.data.id);
+          if (!session || session === created) await bind(created);
+        }
+        if (created && session === created) {
+          const response = await client.tui.publish({ body: { type: "tui.session.select", properties: { sessionID: created } } });
+          if (response.error) throw new Error("OpenCode session selection failed");
+        }
+        startup = false;
+        await rpc(ctx, "heartbeat", { delivery_error: null });
+      }
+      if (!session) return;
       const wake = await rpc(ctx, "wake");
       if (!wake) return;
       try {
@@ -26,6 +48,7 @@ export default async function mailPlugin({ client }: any) {
         });
       }
     } catch {
+      if (startup) await rpc(ctx, "heartbeat", { delivery_error: "Preparing OpenCode chat; mail retained" }).catch(() => {});
     } finally {
       pending = false;
     }

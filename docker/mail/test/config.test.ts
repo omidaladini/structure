@@ -55,3 +55,19 @@ test("Codex app-server receives mailbox overrides in its subcommand arguments", 
   assert(result.argv.findIndex(arg => arg.startsWith("hooks.SessionStart=")) > subcommand);
   assert(result.argv.includes('approval_policy="never"'));
 });
+
+
+test("OpenCode starts with Kimi K3 and bootstraps only ordinary new chats", async () => {
+  const plain = await configure("opencode", ["opencode", "--auto"], "/tmp/context.json", {});
+  assert.equal(JSON.parse(plain.env.OPENCODE_CONFIG_CONTENT!).model, "openrouter/moonshotai/kimi-k3");
+  assert.equal(plain.env.STRUCTURE_OPENCODE_MODEL, "openrouter/moonshotai/kimi-k3");
+  assert.equal(plain.env.STRUCTURE_OPENCODE_BOOTSTRAP, "1");
+  for (const flag of ["--session", "--session=saved", "-s", "--continue", "-c", "--prompt", "--prompt=hello"]) {
+    const resumed = await configure("opencode", ["opencode", flag], "/tmp/context.json", {});
+    assert.equal(resumed.env.STRUCTURE_OPENCODE_BOOTSTRAP, "0");
+  }
+  for (const flags of [["--model", "custom/a"], ["-m", "custom/a"], ["--model=custom/a"]]) {
+    const custom = await configure("opencode", ["opencode", ...flags], "/tmp/context.json", {});
+    assert.equal(custom.env.STRUCTURE_OPENCODE_MODEL, "custom/a");
+  }
+});
