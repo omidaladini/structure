@@ -6,6 +6,8 @@ import http from 'node:http';
 import { CodexRpc } from './web/rpc.js';
 import { activeTurn, applyEvent, bounded, MAX_TURNS, type Thread } from './web/state.js';
 import { atomic, jsonFile, body, json } from './web/io.js';
+import { ActivityJournal, describeActivity } from './web/activity.js';
+import { agentActivity } from './web/state.js';
 import { SendLedger } from './web/ledger.js';
 import { configure, mailboxHookCommand } from './config.js';
 import { context, rpc as mail, sleep } from './common.js';
@@ -24,6 +26,11 @@ const requests = new Map<string, any>();
 const watchedAgents = new Map<string, number>();
 const subscribers = new Set<http.ServerResponse>();
 const ledger = new SendLedger(join(stateDir, 'sends'));
+const activityFile = join(stateDir, 'activity.json');
+const activityJournal = await (async()=>{try{return new ActivityJournal(await jsonFile(activityFile));}catch(error){console.error('Activity history unavailable:',String(error));return new ActivityJournal();}})();
+const backgrounds = new Map<string, any[]>();
+const revisions = new Map<string, number>();
+let activitySaving = Promise.resolve();
 let mainId: string | null = (await jsonFile(mainFile))?.id || null;
 let ready = false, stopping = false;
 let serial = Promise.resolve();
@@ -74,14 +81,28 @@ function emit(type: string, data: unknown) {
   }
 }
 function snapshot() {
-  return { app, ready, mainId, threads: [...threads.values()].filter(t => relevant(t.id)), cursors: Object.fromEntries(cursors), requests: [...requests.values()].filter(r => relevant(r.params.threadId)) };
+  return { app, ready, mainId, activity: activityJournal.snapshot(Date.now(), relevant), threads: [...threads.values()].filter(t => relevant(t.id)), cursors: Object.fromEntries(cursors), requests: [...requests.values()].filter(r => relevant(r.params.threadId)) };
+}
+function observeActivity(thread: Thread, sampled = false) {
+  if (stopping) return;
+  if (!relevant(thread.id)) return;
+  const state = describeActivity(thread, threads, [...requests.values()], backgrounds.get(thread.id));
+  const row = activityJournal.observe(thread, state, Date.now(), sampled, agentActivity(thread,threads).task);
+  if (row) emit('activity', {at:Date.now(),row});
+}
+function saveActivity() {
+  const data = JSON.parse(JSON.stringify(activityJournal.snapshot(Date.now())));
+  activitySaving = activitySaving.then(() => atomic(activityFile,data)).catch(error => console.error('Activity journal:',String(error)));
+  return activitySaving;
 }
 async function bind(thread: Thread) {
   if (thread.parentThreadId || thread.ephemeral || thread.cwd !== process.cwd()) return;
   mainId = thread.id;
   await atomic(mainFile, { id: mainId });
   if (mailContext) await atomic(join(mailContext.directory, 'main-thread.json'), { id: mainId });
+  for(const row of activityJournal.rows.values()) if(!relevant(row.id)){const last=row.spans.at(-1);if(last?.end===null)last.end=Date.now();}
   emit('main', { mainId });
+  emit('activitySnapshot',activityJournal.snapshot(Date.now(),relevant));
 }
 function relevant(id: string): boolean {
   let candidate = threads.get(id); const seen = new Set<string>();
@@ -122,10 +143,12 @@ rpc.on('event', (m: any) => {
     const id = String(m.id);
     requests.set(id, { id, nativeId: m.id, method: m.method, params: bounded(p) });
     if (relevant(p.threadId)) emit('request', requests.get(id));
+    const thread = threads.get(p.threadId); if (thread) observeActivity(thread);
     reportState(); return;
   }
   if (m.method === 'serverRequest/resolved') {
-    requests.delete(String(p.requestId)); emit('resolved', { id: String(p.requestId) }); reportState(); return;
+    const owner = threads.get(requests.get(String(p.requestId))?.params.threadId);
+    requests.delete(String(p.requestId)); if (owner) observeActivity(owner); emit('resolved', { id: String(p.requestId) }); reportState(); return;
   }
   if (m.method === 'thread/started') {
     const thread = { ...bounded(p.thread), turns: threads.get(p.thread.id)?.turns || [] } as Thread;
@@ -135,6 +158,7 @@ rpc.on('event', (m: any) => {
       void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
     }
     if (relevant(thread.id)) emit('thread', thread);
+    observeActivity(thread);
     reportState(); return;
   }
   const thread = threads.get(p.threadId);
@@ -144,7 +168,9 @@ rpc.on('event', (m: any) => {
     void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
     emit('thread', thread);
   }
+  revisions.set(thread.id,(revisions.get(thread.id) || 0)+1);
   applyEvent(thread, m.method, p);
+  observeActivity(thread);
   if (relevant(thread.id)) emit('native', { method: m.method, params: bounded(p) });
   if (['turn/started', 'turn/completed'].includes(m.method)) { reportState(); void refreshCursor(thread); }
 });
@@ -167,6 +193,7 @@ async function hydrate(id: string, resume = false) {
   const changed = JSON.stringify(threads.get(id)) !== JSON.stringify(thread);
   const cursorChanged = cursors.get(id) !== page.nextCursor;
   threads.set(id, thread); cursors.set(id, page.nextCursor);
+  observeActivity(thread, true);
   if (changed) emit('thread', thread);
   if (cursorChanged) emit('cursor', { id, cursor: page.nextCursor });
   return thread;
@@ -188,6 +215,7 @@ async function discoverAgents() {
         threads.set(thread.id, thread);
         // Child events need not reach every client. Poll without resuming agents.
         if (JSON.stringify(old) !== JSON.stringify(thread)) emit('thread', thread);
+        if (thread.status?.type !== 'active') observeActivity(thread,true);
       }
       cursor = page.nextCursor || undefined;
     } while (cursor);
@@ -291,7 +319,40 @@ const server = http.createServer(async (req, res) => {
   } catch (error) { json(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
 });
 const heartbeat = setInterval(() => { for (const res of subscribers) res.write(': heartbeat\n\n'); }, 15_000);
-const agentTimer = setInterval(() => { if (ready && subscribers.size) void discoverAgents(); }, 3000);
+const agentTimer = setInterval(() => { if (ready && mainId) void discoverAgents(); }, 3000);
+let sampling = false;
+const activityTimer = setInterval(async () => {
+  if (!ready || sampling) return;
+  sampling = true;
+  try {
+    const candidates = [...threads.values()].filter(t => relevant(t.id) &&
+      (t.id === mainId || t.status?.type === 'active' || activeTurn(t) || backgrounds.get(t.id)?.length));
+    // Bounded concurrency; monitoring never resumes an agent or sends a prompt.
+    for (let offset=0; offset<candidates.length; offset+=4) await Promise.all(candidates.slice(offset,offset+4).map(async thread => {
+      const revision = revisions.get(thread.id) || 0;
+      try {
+        if (thread.parentThreadId) {
+          const page = await rpc.call('thread/turns/list',{threadId:thread.id,limit:1,sortDirection:'desc',itemsView:'full'},3000);
+          if ((revisions.get(thread.id) || 0) !== revision) return;
+          const last = page.data[0];
+          if (last) {
+            const index = thread.turns.findIndex(t=>t.id===last.id);
+            if (index>=0) thread.turns[index]=bounded(last); else thread.turns.push(bounded(last));
+            thread.turns=thread.turns.slice(-MAX_TURNS);
+            if (last.status !== 'inProgress') thread.status={type:'idle'};
+          }
+        }
+        try { const result = await rpc.call('thread/backgroundTerminals/list',{threadId:thread.id,limit:20},2000); backgrounds.set(thread.id,result.data || []); } catch { backgrounds.delete(thread.id); }
+        if ((revisions.get(thread.id) || 0) === revision) observeActivity(thread,true);
+      } catch {
+        if(stopping || !relevant(thread.id))return;
+        const row=activityJournal.observe(thread,{kind:'unknown',label:'Activity unavailable',details:[]},Date.now(),true);
+        if(row) emit('activity',{at:Date.now(),row});
+      }
+    }));
+  } finally { sampling=false; }
+},1000);
+const activitySaveTimer=setInterval(()=>{if(ready){activityJournal.touch(Date.now());void saveActivity();}},5000);
 let polling = false;
 const mailboxTimer = setInterval(async () => {
   if (polling || !mailContext) return;
@@ -320,7 +381,8 @@ const mailboxTimer = setInterval(async () => {
 }, 1000);
 async function shutdown(code = 0) {
   if (stopping) return; stopping = true; ready = false;
-  clearInterval(heartbeat); clearInterval(mailboxTimer); clearInterval(agentTimer); clearTimeout(stateTimer);
+  clearInterval(heartbeat); clearInterval(mailboxTimer); clearInterval(agentTimer); clearInterval(activityTimer); clearInterval(activitySaveTimer); clearTimeout(stateTimer);
+  activityJournal.close(Date.now()); await saveActivity();
   for (const res of subscribers) res.end();
   server.close(); rpc.close(); child.kill('SIGTERM');
   await Promise.race([new Promise(r => child.once('exit', r)), sleep(2500)]);

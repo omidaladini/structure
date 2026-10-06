@@ -131,7 +131,10 @@ try {
   console.log('PASS second client shares thread; gateway restart leaves turn running');
   await stop(engine);engine=launch('codex-engine');
   const restored=await until(async()=> {const s=await local('/state');return s.ready&&s.threads.find(t=>t.id===id)?.turns.length===2?s:null;});
-  assert.equal(restored.mainId,id);assert.equal((await browser('send',first)).status,'accepted');assert.equal(calls,2);
+  assert.equal(restored.mainId,id);
+  assert(restored.activity.rows.some(row=>row.id===id&&row.spans.length>=2), 'Activity history lost across engine restart');
+  assert.equal(restored.activity.version,1);
+  assert.equal((await browser('send',first)).status,'accepted');assert.equal(calls,2);
   console.log('PASS engine restart restores thread and persistent send identity');
   if (process.env.TEST_MAIL === '1') {
     const admin=JSON.parse(await readFile(env.STRUCTURE_MAIL_ADMIN,'utf8'));

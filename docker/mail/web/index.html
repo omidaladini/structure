@@ -24,6 +24,7 @@
 <div id="bottom"></div>
 </div>
 </main>
+<main id="activity-panel" aria-label="Agent activity timeline" hidden></main>
 <button id="jump" class="jump icon-button" aria-label="Jump to latest message" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>
 <footer class="composer-area">
 <div id="notice" class="notice" role="status" hidden></div>
@@ -40,7 +41,7 @@
 <div id="scrim" hidden></div>
 <aside id="drawer" aria-label="Conversation and agents" inert>
 <div class="drawer-heading"><span>In this conversation</span><button id="close-drawer" class="icon-button" aria-label="Close sidebar">×</button></div>
-<nav id="agents"></nav><div class="drawer-foot"><img src="/codex/icon.svg" alt="" width="19" height="19"><span>Structure<span class="drawer-subtitle">A little closer to your workspace.</span></span></div>
+<nav id="agents"></nav><section class="monitor-entry"><span class="agent-section">MONITOR</span><button id="open-activity"><span class="monitor-entry-icon">▥</span><span>Activity timeline<small>See every agent over time</small></span><span>↗</span></button></section><div class="drawer-foot"><img src="/codex/icon.svg" alt="" width="19" height="19"><span>Structure<span class="drawer-subtitle">A little closer to your workspace.</span></span></div>
 </aside>
 <dialog id="login"><div class="emblem"><img src="/codex/icon.svg" alt="" width="38" height="38"></div><h2>Your private workspace</h2><p>Open the access link from <code>structure web &lt;app&gt;</code>, or paste its access key below.</p><form id="login-form"><label for="key" class="sr-only">Access key</label><input id="key" type="password" autocomplete="off" placeholder="Access key" required><button class="primary" type="submit">Connect to Codex <span>↗</span></button><p id="login-error" role="status"></p></form></dialog>
 </body>

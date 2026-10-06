@@ -1,3 +1,4 @@
+import { ActivityView } from './activity-view.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { applyEvent, activeTurn, agentActivity, type Thread, type Turn, type Item } from '../src/web/state.js';
@@ -10,6 +11,15 @@ let requests = new Map<string, any>();
 let online = false, following = true, scheduled = false, sending = false;
 let stream: EventSource | undefined;
 let authCheck = false;
+const monitor = new ActivityView(id => {if(id)selected=id===mainId?null:id;showMonitor(false);schedule();void refreshAgent();});
+function showMonitor(open:boolean) {
+  open?monitor.show():monitor.hide();
+  scroller.hidden=open;
+  document.querySelector<HTMLElement>('.composer-area')!.hidden=open;
+  if(open)$('jump').hidden=true;
+  closeDrawer();
+}
+$('open-activity').onclick=()=>showMonitor(true);
 let pending: any;
 try { pending = JSON.parse(sessionStorage.getItem('structure-codex-pending') || 'null'); input.value = sessionStorage.getItem('structure-codex-draft') || ''; } catch {}
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
@@ -175,7 +185,7 @@ function render() {
   $('pending-actions').hidden = !pending || sending;
   renderQuestions(); renderAgents();
   if (following) scroller.scrollTop = scroller.scrollHeight;
-  $('jump').hidden = following;
+  $('jump').hidden = following || monitor.visible;
 }
 function schedule() { if (!scheduled) { scheduled = true; setTimeout(render, 60); } }
 let agentsSignature = '';
@@ -199,6 +209,7 @@ function renderAgents() {
     button.setAttribute('aria-current', (selected || mainId) === t.id ? 'page' : 'false');
     button.append(text);
     button.onclick = async () => {
+      if(monitor.visible){monitor.selectAgent(t.id);closeDrawer();return;}
       selected = t.id || null; closeDrawer(); schedule();
       void refreshAgent();
     };
@@ -244,6 +255,7 @@ function renderQuestions() {
 }
 function connection(connected: boolean) {
   online = connected;
+  monitor.setOnline(connected);
   const node = $('connection'); node.classList.toggle('online',connected); node.replaceChildren(element('i'),document.createTextNode(connected ? 'Connected' : 'Reconnecting'));
   schedule();
 }
@@ -256,6 +268,7 @@ function connect() {
   };
   const on = (type: string, fn: (data: any)=>void) => stream!.addEventListener(type,event => { fn(JSON.parse((event as MessageEvent).data)); schedule(); });
   on('snapshot',data => {
+    monitor.replace(data.activity);
     mainId = data.mainId; threads = new Map(data.threads.map((t:Thread)=>[t.id,t])); cursors = data.cursors; requests = new Map(data.requests.map((r:any)=>[r.id,r]));
     if (selected && !threads.has(selected)) selected = null;
     $('app-name').textContent = data.app; document.title = `${data.app} · Codex`;
@@ -263,6 +276,8 @@ function connect() {
     void refreshAgent();
     if (pending) notice('A message is awaiting delivery confirmation. Check delivery before sending it again.');
   });
+  on('activitySnapshot',data=>monitor.replace(data));
+  on('activity',data => monitor.update(data.at,data.row));
   on('thread',t => { mergeThread(t); });
   on('main',data => { if (selected === mainId) selected = null; mainId = data.mainId; });
   on('cursor',data => cursors[data.id] = data.cursor);

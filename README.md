@@ -113,7 +113,17 @@ New interactive workspaces keep one Codex app-server running independently of it
 terminal pane. The native Codex tab and `/codex/` web chat share that conversation.
 The browser shows streaming replies, expandable tool activity, earlier messages,
 and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
-Agent activity refreshes while the browser is open without resuming completed agents.
+The sidebar’s **Activity timeline** shows colored model, tool/command, agent-wait,
+input, idle, and error intervals for the main agent and children. Tap an agent for
+its current activity, or a bar to inspect an earlier interval; choose a time window
+and use Live to return to now. The inspector includes observed commands and background
+processes. Recording continues with the browser closed and retains up to 24 hours
+of recent observations (bounded to 2,000 intervals). Recording begins when this
+version starts; older tool timings are not reconstructed. Browser disconnects freeze
+the display, and engine restart gaps remain blank. Child and background-process
+observations refresh about once a second, so sampled boundaries can lag.
+Background commands can run alongside model activity; the inspector lists the
+observed processes. Monitoring never resumes completed agents.
 Commands show their outcome and duration; tool results, code blocks, and live plans
 remain expandable or readable in the chat. A message sent during work steers the active turn.
 
