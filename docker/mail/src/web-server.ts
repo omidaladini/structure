@@ -1,3 +1,4 @@
+import { CloudflareAccess, publicHost } from './web/cloudflare-access.js';
 import http from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -12,6 +13,7 @@ try { await writeFile(keyFile, randomBytes(32).toString('hex'), { flag: 'wx', mo
 catch(e: any) { if (e.code !== 'EEXIST') throw e; }
 const key = (await readFile(keyFile, 'utf8')).trim();
 if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid workspace web access key');
+const access = new CloudflareAccess(join(state,'cloudflare-access.json'));
 const socketPath = process.env.STRUCTURE_CODEX_SOCKET || '/tmp/structure-codex-engine.sock';
 const assets = join(dirname(fileURLToPath(import.meta.url)), 'web');
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -43,13 +45,17 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('content-type', type); res.end(await readFile(join(assets, file))); return;
     }
     if (!path.startsWith('/codex/api/')) { json(res, 404, { error: 'Not found' }); return; }
+    const accessConfig = await access.config();
+    const google = publicHost(accessConfig,req.headers.host);
+    if(path === '/codex/api/auth' && req.method === 'GET') { json(res,200,{mode:google?'google':'key',url:accessConfig?`https://${accessConfig.hostname}/codex/`:null}); return; }
     // Mutations require a custom same-origin request. No CORS is enabled.
     if (req.method === 'POST') {
       const origin = req.headers.origin;
       const expected = `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
       if (req.headers['x-structure-request'] !== '1' || (origin && origin !== expected)) { json(res, 403, { error: 'Origin not allowed' }); return; }
     }
-    if (path === '/codex/api/login' && req.method === 'POST') {
+    const googleAuthenticated = google && await access.verify(String(req.headers['cf-access-jwt-assertion'] || ''),accessConfig!);
+    if (path === '/codex/api/login' && req.method === 'POST' && !google) {
       const addr = req.socket.remoteAddress || 'local';
       const entry = failed.get(addr);
       if (entry && Date.now() - entry.at < 60_000 && entry.count >= 10) { json(res, 429, { error: 'Please wait a minute before trying again' }); return; }
@@ -63,7 +69,8 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('set-cookie', `structure_codex=${expires}.${sign(expires)}; HttpOnly; SameSite=Strict; Path=/codex/; Max-Age=2592000${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`);
       json(res, 200, { ok: true }); return;
     }
-    if (!authenticated(req)) { json(res, 401, { error: 'Open your private access link to connect' }); return; }
+    if (google ? !googleAuthenticated : !authenticated(req)) { json(res, 401, { error: google ? 'Your Google sign-in could not be verified. Refresh to sign in again.' : 'Open the workspace sign-in link to connect' }); return; }
+    if (google && path === '/codex/api/login' && req.method === 'POST') { json(res,200,{ok:true}); return; }
     const operation = path.slice('/codex/api'.length);
     if (!(req.method === 'GET' && ['/state', '/events'].includes(operation)) &&
         !(req.method === 'POST' && ['/send', '/interrupt', '/answer', '/history', '/agent'].includes(operation))) {

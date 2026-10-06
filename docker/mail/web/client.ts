@@ -26,7 +26,7 @@ function notice(text = '') { $('notice').textContent = text; $('notice').hidden 
 function savePending(value: any) { pending = value; try { value ? sessionStorage.setItem('structure-codex-pending', JSON.stringify(value)) : sessionStorage.removeItem('structure-codex-pending'); } catch {} }
 async function api(path: string, data?: any) {
   const response = await fetch('/codex/api/' + path, { method: data === undefined ? 'GET' : 'POST', headers: data === undefined ? {} : { 'content-type': 'application/json', 'x-structure-request': '1' }, body: data === undefined ? undefined : JSON.stringify(data) });
-  if (response.status === 401 && path !== 'login') { showLogin(); throw new Error('Open your private access link to connect'); }
+  if (response.status === 401 && path !== 'login') { showLogin(); throw new Error('Sign in to connect to your workspace'); }
   const value = await response.json();
   if (!response.ok) throw new Error(value.error || 'Connection unavailable');
   return value;
@@ -332,7 +332,22 @@ document.addEventListener('keydown',event => {
   }
 });
 $('return-main').onclick = () => { selected = null; schedule(); };
-function showLogin() { stream?.close(); connection(false); const dialog = $<HTMLDialogElement>('login'); if (!dialog.open) dialog.showModal(); }
+function showLogin() {
+  stream?.close(); connection(false); const dialog = $<HTMLDialogElement>('login'); if (!dialog.open) dialog.showModal();
+  $('login-form').hidden=true; $('google-login').hidden=true;
+  $('login-description').textContent='Checking workspace sign-in…';
+  void fetch('/codex/api/auth').then(r=>r.json()).then(auth=>{
+    if(auth.mode === 'google' || auth.url) {
+      $('login-form').hidden=true; $('google-login').hidden=false;
+      $('login-description').textContent=auth.mode==='google'?'Your Google sign-in could not be verified. Refresh to try again.':'Open your workspace with Google sign-in.';
+      $('google-login').textContent=auth.mode==='google'?'Refresh sign-in':'Sign in with Google';
+      $('google-login').onclick=()=>{ if(auth.mode==='google')location.reload();else location.assign(auth.url); };
+    } else {
+      $('login-form').hidden=false;
+      $('login-description').textContent='Open the local sign-in link printed by structure web, or enter its access key.';
+    }
+  }).catch(()=>{ $('login-description').textContent='Unable to check sign-in. Refresh to reconnect.'; });
+}
 $('login-form').onsubmit = async event => {
   event.preventDefault();
   try { await api('login',{key:$<HTMLInputElement>('key').value.trim()}); $<HTMLInputElement>('key').value = ''; $<HTMLDialogElement>('login').close(); connect(); }

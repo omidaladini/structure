@@ -1,3 +1,4 @@
+import { configureWorkspaceAccess } from '../workspace-access.js';
 import { launchWorkspace, webPort } from './workspace.js';
 import { access, stat } from 'fs/promises';
 import { join } from 'path';
@@ -83,6 +84,7 @@ export async function runHarness(harness: HarnessDescriptor | undefined, name: s
     if (isOneShot(harness!, harnessArgs)) dockerArgs.splice(1, 0, '-i');
     dockerArgs.push(...command(harness!, harnessArgs));
   } else {
+    await configureWorkspaceAccess(name, config);
     const entries = candidates.map(h => ({
       name: h.name, label: h.displayName,
       command: available.includes(h) ? command(h, []) : null,

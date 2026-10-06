@@ -1,7 +1,7 @@
+import { configureWorkspaceAccess } from '../workspace-access.js';
 import { execFileSync } from 'node:child_process';
 import { findDocker, dockerEnv, getPortForApp, runDocker, runDockerCapture } from '../docker.js';
 import { loadConfig } from '../config.js';
-import { tunnelConfig } from '../tunnel/config.js';
 export const webPort = (app: string) => getPortForApp(app) + 10_000;
 function containerName(name: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) throw new Error('Invalid app name');
@@ -43,11 +43,13 @@ export async function workspaceWeb(name: string) {
   const docker = await findDocker();
   const current = inspectWorkspace(docker, name);
   if (!current?.State?.Running || current.Config?.Labels?.['structure.runtime'] !== 'web-v1') throw new Error(`Start the new workspace first: structure start ${name}`);
+  const config = loadConfig();
+  const access = await configureWorkspaceAccess(name,config);
+  if (access) { console.log(`Codex web chat (Google sign-in):\nhttps://${access.hostname}/codex/`); return; }
   const result = await runDockerCapture(docker, ['exec','--user','dev',containerName(name),'node','-e',
     'process.stdout.write(require("fs").readFileSync(require("path").join(process.env.CODEX_HOME || "/home/dev/.codex", "structure-web/access-key"), "utf8").trim())']);
   if (result.exitCode || !/^[a-f0-9]{64}$/.test(result.stdout)) throw new Error('Web service is starting. Try again shortly.');
   const suffix = `/codex/#key=${result.stdout}`;
   console.log(`Private local link:\nhttp://localhost:${webPort(name)}${suffix}`);
-  const config = loadConfig();
-  if (config.cloudflare) console.log(`\nPrivate mobile link (requires the tunnel):\nhttps://${name}.${tunnelConfig(config).domain}${suffix}`);
+
 }

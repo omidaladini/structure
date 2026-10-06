@@ -129,7 +129,7 @@ remain expandable or readable in the chat. A message sent during work steers the
 
 ```sh
 ./structure start my-app
-./structure web my-app     # prints private browser links
+./structure web my-app     # prints the browser URL
 ./structure stop my-app    # explicitly stops and removes the workspace container
 ```
 
@@ -142,9 +142,12 @@ work just to try the preview.
 The local chat port is the app's stable port plus 10000, bound to host loopback.
 With the updated Structure tunnel router, the mobile URL is
 `https://<app>.<configured-domain>/codex/`; other paths still serve the app.
-The private link signs the browser in and is a credential: share it only with
-someone who may operate that workspace. Codex provider credentials stay in the
-container's app-specific home. Tunnel access protection remains in place.
+The public URL uses your existing Cloudflare Google sign-in; no extra secret in
+the URL is needed. The chat gateway independently verifies the signed identity,
+application, expiry, and configured email allowlist. Local access without the
+tunnel still requires a private sign-in link, printed when no Cloudflare Access
+configuration is available. Codex provider credentials stay in the container's
+app-specific home.
 
 The Codex service runs with `approval_policy="never"` and
 `sandbox_mode="danger-full-access"`, matching Structure's other unattended harnesses
