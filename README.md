@@ -135,6 +135,10 @@ Recording continues with the browser closed and retains up to 24 hours, bounded 
 observations. Existing coarse history is migrated as labelled legacy intervals.
 Disconnects freeze the clock; recording gaps remain explicit. Observability does
 not change harness startup or shutdown, and opening Activity cannot start Codex.
+A web-only upgrade can also observe an older running engine through its existing
+event stream and cached state. This compatibility recorder retires automatically
+when the engine provides native traces; historical boundaries remain explicitly
+unknown where the older runtime did not expose them.
 Commands show their outcome and duration; tool results, code blocks, and live plans
 remain expandable or readable in the chat. A message sent during work steers the active turn.
 

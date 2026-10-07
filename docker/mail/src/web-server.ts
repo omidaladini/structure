@@ -5,6 +5,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { body, json } from './web/io.js';
+import { LegacyTrace, sseFrames, eventFrame, encodeEvent } from './web/legacy-trace.js';
 
 const state = join(process.env.CODEX_HOME || '/home/dev/.codex', 'structure-web');
 await mkdir(state, { recursive: true, mode: 0o700 });
@@ -15,6 +16,8 @@ const key = (await readFile(keyFile, 'utf8')).trim();
 if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid workspace web access key');
 const access = new CloudflareAccess(join(state,'cloudflare-access.json'));
 const socketPath = process.env.STRUCTURE_CODEX_SOCKET || '/tmp/structure-codex-engine.sock';
+const legacyTrace=new LegacyTrace(socketPath,join(state,'trace-compat.json'));
+await legacyTrace.start();
 const assets = join(dirname(fileURLToPath(import.meta.url)), 'web');
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const sign = (text: string) => createHmac('sha256', key).update(text).digest('hex');
@@ -85,7 +88,31 @@ const server = http.createServer(async (req, res) => {
         'content-type': streaming && incoming.statusCode === 200 ? 'text/event-stream' : 'application/json',
         'cache-control': 'no-store', 'x-accel-buffering': 'no',
       });
-      incoming.on('error', () => res.destroy()); incoming.pipe(res);
+      incoming.on('error', () => res.destroy());
+      if(streaming&&incoming.statusCode===200){
+        let listening=false;
+        const writeFrame=(frame:string)=>{
+          // A legitimate initial transcript/trace can exceed 1 MB. Respect
+          // backpressure rather than cutting it off after its first write.
+          if(res.writableLength>32_000_000){res.destroy();return;}
+          if(!res.write(frame))incoming.pause();
+        };
+        res.on('drain',()=>incoming.resume());
+        const unsubscribe=legacyTrace.listen((type,data)=>{if(listening)writeFrame(encodeEvent(type,data));});
+        res.once('close',unsubscribe);
+        incoming.setEncoding('utf8');
+        const forward=sseFrames(frame=>{
+          const event=eventFrame(frame);
+          if(event?.type==='snapshot'){writeFrame(encodeEvent('snapshot',legacyTrace.decorate(event.data)));listening=true;}
+          else writeFrame(frame);
+        });
+        incoming.on('data',chunk=>{try{forward(chunk);}catch{res.destroy();}});
+        incoming.on('end',()=>res.end());
+      }else if(operation==='/state'&&incoming.statusCode===200){
+        incoming.setEncoding('utf8');let text='';
+        incoming.on('data',chunk=>{text+=chunk;if(text.length>32_000_000)incoming.destroy(new Error('State too large'));});
+        incoming.on('end',()=>{try{res.end(JSON.stringify(legacyTrace.decorate(JSON.parse(text))));}catch{res.destroy();}});
+      }else incoming.pipe(res);
     });
     upstream.on('error', () => { if (res.headersSent) res.destroy(); else json(res, 503, { error: 'Codex is not running. Open Codex or All in the Structure launcher.' }); });
     upstream.setTimeout(streaming ? 45_000 : 30_000, () => upstream.destroy());
@@ -95,4 +122,4 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = 30_000;
 server.headersTimeout = 15_000;
 server.listen(Number(process.env.STRUCTURE_WEB_PORT || 4546), process.env.STRUCTURE_WEB_HOST || '0.0.0.0');
-process.on('SIGTERM', () => { server.close(); server.closeAllConnections(); });
+process.on('SIGTERM', () => { server.close(); server.closeAllConnections(); void legacyTrace.stop(); });

@@ -35,7 +35,15 @@ const watchedAgents = new Map<string, number>();
 const subscribers = new Set<http.ServerResponse>();
 const ledger = new SendLedger(join(stateDir, 'sends'));
 const activityFile = join(stateDir, 'activity.json');
-const activityJournal = await (async()=>{try{return new TraceJournal(await jsonFile(activityFile));}catch(error){console.error('Activity history unavailable:',String(error));return new TraceJournal();}})();
+const activityJournal = await (async()=>{
+  try {
+    const saved=await jsonFile(activityFile);
+    // A web-only upgrade may have recorded spans while this older engine kept
+    // running. Adopt that history on the first normal engine upgrade.
+    const compatibility=saved?.version===2?null:await jsonFile(join(stateDir,'trace-compat.json')).catch(()=>null);
+    return new TraceJournal(compatibility?.version===2?compatibility:saved);
+  }catch(error){console.error('Activity history unavailable:',String(error));return new TraceJournal();}
+})();
 const backgrounds = new Map<string, any[]>();
 const revisions = new Map<string, number>();
 let activitySaving = Promise.resolve();
