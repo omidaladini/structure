@@ -29,9 +29,15 @@ try{
  await until(async()=>(await local('/state')).ready,'engine ready');await local('/send',{id:crypto.randomUUID(),threadId:null,expectedTurnId:null,text:'TRACE_PARENT: spawn both reviewers and wait for them.'});
  const concurrent=await until(async()=>{const s=await local('/state');return s.trace.agents.length===3&&s.trace.spans.filter(x=>x.kind==='shellCommand'&&x.end===null).length===2?s:null},'two simultaneous child commands');
  assert.equal(concurrent.trace.agents.filter(a=>a.parentId===concurrent.mainId).length,2);assert(concurrent.trace.spans.some(s=>s.kind==='agentWait'&&s.relatedAgentIds.length===2));
- const final=await until(async()=>{const s=await local('/state');return s.threads.find(t=>t.id===s.mainId)?.turns.at(-1)?.status==='completed'&&s.trace.spans.some(s=>s.metadata.exitCode===7)&&s.threads.filter(t=>t.parentThreadId===s.mainId).length===2&&s.threads.filter(t=>t.parentThreadId===s.mainId).every(t=>t.turns.at(-1)?.status==='completed')?s:null},'completed trace with failure');
- assert(final.trace.spans.some(s=>s.kind==='agentSpawn'));assert(final.trace.spans.some(s=>s.status==='error'&&s.metadata.output?.includes('TRACE_FAILURE')));assert.equal(final.trace.modelCalls,null);
- const countBefore=count;await sleep(2500);assert.equal(count,countBefore,'passive trace monitoring caused a new model request');
+ let final=await until(async()=>{const s=await local('/state');return s.threads.find(t=>t.id===s.mainId)?.turns.at(-1)?.status==='completed'&&s.trace.spans.some(s=>s.metadata.exitCode===7)&&s.threads.filter(t=>t.parentThreadId===s.mainId).length===2&&s.threads.filter(t=>t.parentThreadId===s.mainId).every(t=>t.turns.at(-1)?.status==='completed')?s:null},'completed trace with failure');
+ assert(final.trace.spans.some(s=>s.kind==='agentSpawn'));assert(final.trace.spans.some(s=>s.status==='error'&&s.metadata.output?.includes('TRACE_FAILURE')));
+ const countBefore=count,telemetryStart=Date.now();
+ // Codex flushes its local log database asynchronously; wait for its records,
+ // not another inference request, before asserting the adapter's native path.
+ final=await until(async()=>{const s=await local('/state');return s.trace.modelCalls===countBefore&&s.trace.agents.every(a=>s.trace.spans.some(x=>x.agentId===a.id&&x.metadata.modelRequest))?s:null},'runtime telemetry for every native agent');
+ assert(final.trace.spans.some(s=>s.kind==='modelToolCall'&&s.end!==null));
+ assert.equal(count,countBefore,'passive trace monitoring caused a new model request');
+ console.log('Observed model requests:',final.trace.modelCalls,'log flush/backfill wait ms:',Date.now()-telemetryStart);
  console.log('PASS native three-agent trace: immediate relationships, concurrent child commands, wait, error/output/duration, and passive completion');
  console.log('Command timing sources:',JSON.stringify(final.trace.spans.filter(s=>s.kind==='shellCommand').map(s=>({timing:s.timing,durationMs:s.durationMs,endTiming:s.endTiming}))));
  await writeFile('/artifacts/native-trace.json',JSON.stringify(final.trace,null,2));

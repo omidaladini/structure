@@ -10,7 +10,7 @@ export type TraceSpan = {
 };
 export type TraceAgent = {id:string; parentId:string|null; name:string; task:string; start:number; status:string; observedAt:number};
 export type TraceTurn = {id:string; agentId:string; nativeId:string; start:number; end:number|null; status:string; timing:Timing};
-export type TraceSnapshot = {version:2; runId:string|null; at:number; revision:number; agents:TraceAgent[]; turns:TraceTurn[]; spans:TraceSpan[]; dropped:number; modelCalls:null};
+export type TraceSnapshot = {version:2; runId:string|null; at:number; revision:number; agents:TraceAgent[]; turns:TraceTurn[]; spans:TraceSpan[]; dropped:number; modelCalls:number|null};
 export type TraceDelta = Omit<TraceSnapshot,'version'> & {removed:string[]; removedAgents?:string[]; removedTurns?:string[]};
 const DAY=86400_000;
 export const TRACE_LIMIT=8000;
@@ -83,7 +83,7 @@ export class TraceJournal {
       if(next.parentId!==old?.parentId){for(const agent of this.agents.values())if(this.relevant(agent.id))this.dirtyAgents.add(agent.id);for(const span of this.spans.values())if(this.relevant(span.agentId))this.dirtySpans.add(span.id);for(const turn of this.turns.values())if(this.relevant(turn.agentId))this.dirtyTurns.add(turn.id);}
     }
   }
-  private span(value:TraceSpan){value.label=text(value.label);this.put(this.spans,this.dirtySpans,value);}
+  private span(value:TraceSpan){this.removed.delete(value.id);value.label=text(value.label);this.put(this.spans,this.dirtySpans,value);}
   private finish(s:TraceSpan,at:number,status:SpanStatus='completed',timing:Timing='observed'){if(s.end!==null)return;this.span({...s,end:Math.max(s.start,at),status,endTiming:timing});}
   private turn(agentId:string,turn:any,at:number,sampled:boolean){
     const id=turnKey(agentId,turn.id),old=this.turns.get(id);
@@ -160,6 +160,22 @@ export class TraceJournal {
     if(wait&&(!turn||open.length))this.finish(wait,at);
     if(turn&&!open.length&&!wait){const id=`${thread.id}/${turn.id}/gap/${at}/${this.revision}`;this.span({id,agentId:thread.id,turnId:turn.id,parentSpanId:null,category:'unknown',kind:'runtimeWait',label:'Awaiting runtime events',start:at,end:null,status:'running',timing:sampled?'sampled':'observed',relatedAgentIds:[],metadata:{note:'Active turn without an observable item. May include model latency or unreported work; not a measured inference call.'}});}
   }
+  recordModelSpan(span:TraceSpan){
+    const turn=this.turns.get(turnKey(span.agentId,span.turnId!));
+    if(span.end===null&&turn?.end!=null&&turn.status!=='unknown')span={...span,end:Math.max(span.start,turn.end),endTiming:'observed',status:'completed'};
+    this.span(span);
+    // Replace only the parts of an unknown interval explained by native model
+    // telemetry. Preserve any genuinely uncovered interval and its identity.
+    for(const gap of [...this.spans.values()]){
+      if(!['runtimeWait','toolDispatch'].includes(gap.kind)||gap.agentId!==span.agentId||gap.turnId!==span.turnId)continue;
+      const begin=Math.max(gap.start,span.start),end=Math.min(gap.end??Infinity,span.end??Infinity);
+      if(end<=begin)continue;
+      this.spans.delete(gap.id);this.dirtySpans.delete(gap.id);this.removed.add(gap.id);this.revision++;
+      if(gap.start<begin)this.span({...gap,end:begin,status:'completed',endTiming:'native'});
+      if(end<(gap.end??Infinity))this.span({...gap,id:gap.id+'/after/'+end,start:end,
+        ...(span.kind==='modelToolCall'&&gap.end!==null?{category:'tool' as Category,kind:'toolDispatch',label:'Dispatching tool call',metadata:{source:'Runtime transition',note:'The model tool call has arrived; waiting for its next reported execution activity.'}}:{})});
+    }
+  }
   unavailable(id:string,at:number){
     this.agent({id,status:{type:'notLoaded'}},at);
     for(const s of this.spans.values())if(s.agentId===id&&s.end===null)this.span({...s,end:Math.max(s.start,at),status:'unknown',endTiming:'sampled',metadata:{...s.metadata,gap:'Agent unavailable; completion was not observed'}});
@@ -185,7 +201,7 @@ export class TraceJournal {
     for(const [id,a] of this.agents)if(id!==this.runId&&!usedAgents.has(id)&&a.start<at-DAY){this.agents.delete(id);this.dirtyAgents.delete(id);this.removedAgents.add(id);this.revision++;}
     for(const [base,id] of this.continuations)if(!this.spans.has(id))this.continuations.delete(base);
   }
-  snapshot(at:number,all=false):TraceSnapshot {this.prune(at);this.at=Math.max(at,this.at);return {version:2,runId:this.runId,at:this.at,revision:this.revision,agents:[...this.agents.values()].filter(a=>all||this.relevant(a.id)),turns:[...this.turns.values()].filter(t=>all||this.relevant(t.agentId)),spans:[...this.spans.values()].filter(s=>all||this.relevant(s.agentId)),dropped:this.dropped,modelCalls:null};}
+  snapshot(at:number,all=false):TraceSnapshot {this.prune(at);this.at=Math.max(at,this.at);return {version:2,runId:this.runId,at:this.at,revision:this.revision,agents:[...this.agents.values()].filter(a=>all||this.relevant(a.id)),turns:[...this.turns.values()].filter(t=>all||this.relevant(t.agentId)),spans:[...this.spans.values()].filter(s=>all||this.relevant(s.agentId)),dropped:this.dropped,modelCalls:[...this.spans.values()].filter(s=>this.relevant(s.agentId)&&s.metadata.modelRequest).length||null};}
   drain(at:number):TraceDelta|null {if(!this.dirtyAgents.size&&!this.dirtyTurns.size&&!this.dirtySpans.size&&!this.removed.size&&!this.removedAgents.size&&!this.removedTurns.size)return null;
-    const delta={runId:this.runId,at,revision:this.revision,agents:[...this.dirtyAgents].flatMap(id=>this.relevant(id)&&this.agents.has(id)?[this.agents.get(id)!]:[]),turns:[...this.dirtyTurns].flatMap(id=>{const t=this.turns.get(id);return t&&this.relevant(t.agentId)?[t]:[];}),spans:[...this.dirtySpans].flatMap(id=>{const s=this.spans.get(id);return s&&this.relevant(s.agentId)?[s]:[];}),removed:[...this.removed],removedAgents:[...this.removedAgents],removedTurns:[...this.removedTurns],dropped:this.dropped,modelCalls:null};this.dirtyAgents.clear();this.dirtyTurns.clear();this.dirtySpans.clear();this.removed.clear();this.removedAgents.clear();this.removedTurns.clear();return delta;}
+    const delta={runId:this.runId,at,revision:this.revision,agents:[...this.dirtyAgents].flatMap(id=>this.relevant(id)&&this.agents.has(id)?[this.agents.get(id)!]:[]),turns:[...this.dirtyTurns].flatMap(id=>{const t=this.turns.get(id);return t&&this.relevant(t.agentId)?[t]:[];}),spans:[...this.dirtySpans].flatMap(id=>{const s=this.spans.get(id);return s&&this.relevant(s.agentId)?[s]:[];}),removed:[...this.removed],removedAgents:[...this.removedAgents],removedTurns:[...this.removedTurns],dropped:this.dropped,modelCalls:[...this.spans.values()].filter(s=>this.relevant(s.agentId)&&s.metadata.modelRequest).length||null};this.dirtyAgents.clear();this.dirtyTurns.clear();this.dirtySpans.clear();this.removed.clear();this.removedAgents.clear();this.removedTurns.clear();return delta;}
 }

@@ -7,6 +7,7 @@ import { CodexRpc } from './web/rpc.js';
 import { activeTurn, applyEvent, bounded, MAX_TURNS, type Thread } from './web/state.js';
 import { atomic, jsonFile, body, json } from './web/io.js';
 import { TraceJournal } from './web/execution-trace.js';
+import { RuntimeModelReader } from './web/runtime-model.js';
 import { agentActivity } from './web/state.js';
 import { SendLedger } from './web/ledger.js';
 import { configure, mailboxHookCommand } from './config.js';
@@ -44,6 +45,7 @@ const activityJournal = await (async()=>{
     return new TraceJournal(compatibility?.version===2?compatibility:saved);
   }catch(error){console.error('Activity history unavailable:',String(error));return new TraceJournal();}
 })();
+const modelReader=new RuntimeModelReader(process.env.CODEX_HOME || '/home/dev/.codex',activityJournal);
 const backgrounds = new Map<string, any[]>();
 const revisions = new Map<string, number>();
 let activitySaving = Promise.resolve();
@@ -358,6 +360,7 @@ const server = http.createServer(async (req, res) => {
     json(res, 200, result);
   } catch (error) { json(res, 400, { error: error instanceof Error ? error.message : String(error) }); }
 });
+const modelTimer=setInterval(()=>{if(ready)modelReader.poll();},1000);
 const heartbeat = setInterval(() => { for (const res of subscribers) res.write(': heartbeat\n\n'); }, 15_000);
 const agentTimer = setInterval(() => { if (ready && mainId) void discoverAgents(); }, 3000);
 let sampling = false;
@@ -424,7 +427,7 @@ const mailboxTimer = setInterval(async () => {
 ownerShutdown = () => { void shutdown(); };
 async function shutdown(code = 0) {
   if (stopping) return; stopping = true; ready = false;
-  clearInterval(ownerTimer); clearInterval(traceTimer);
+  clearInterval(ownerTimer); clearInterval(traceTimer);clearInterval(modelTimer);modelReader.close();
   clearInterval(heartbeat); clearInterval(mailboxTimer); clearInterval(agentTimer); clearInterval(activityTimer); clearInterval(activitySaveTimer); clearTimeout(stateTimer);
   activityJournal.close(Date.now()); await saveActivity();
   for (const res of subscribers) res.end();

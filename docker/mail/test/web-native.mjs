@@ -101,7 +101,7 @@ try {
   await until(async()=> (await local('/state')).threads.find(t=>t.id===id)?.turns[0]?.status==='completed');
   const trace=(await local('/state')).trace;
   assert.equal(trace.version,2);assert.equal(trace.runId,id);
-  const output=trace.spans.find(s=>s.kind==='responseOutput');assert(output);assert.equal(output.timing,'native');assert(output.end>=output.start);assert.equal(trace.modelCalls,null);
+  const output=trace.spans.find(s=>s.kind==='responseOutput');assert(output);assert.equal(output.timing,'native');assert(output.end>=output.start);assert(trace.modelCalls===null||trace.modelCalls>0);
   console.log('PASS native timestamped output spans, turn identity, and honest model telemetry');
   console.log('PASS browser auth, origin, first send and duplicate suppression');
   // Attach another real protocol client to the existing active engine.

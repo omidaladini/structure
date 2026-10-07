@@ -126,9 +126,14 @@ and return to Live whenever you want. Expanded rows are virtualized for long run
 Native item timestamps are used where Codex supplies them. Child history and
 background processes have a passive polling fallback; sampled boundaries can lag.
 Items found only in completed history appear as explicitly untimed markers with
-native duration when available. Codex does **not** expose complete model-request
-boundaries: model output is labelled as output, model-call counts show unavailable,
-and unreported work remains unknown. Monitoring never resumes a child agent.
+native duration when available. Structure also reads Codex’s existing local runtime
+log database to show request preparation, **Waiting for model**, reasoning/response
+output, and generated tool calls. Counts show observed model requests within retained
+history. Codex flushes these logs asynchronously, so phases may be backfilled after
+a delay while retaining their original timestamps. They do not distinguish provider
+queueing, network latency, and
+GPU compute. Unsupported or missing telemetry remains explicitly unavailable;
+monitoring never resumes a child agent or changes Codex logging configuration.
 
 Recording continues with the browser closed and retains up to 24 hours, bounded to
 8,000 spans and approximately 6 million serialized characters. Counts cover retained
@@ -137,8 +142,10 @@ Disconnects freeze the clock; recording gaps remain explicit. Observability does
 not change harness startup or shutdown, and opening Activity cannot start Codex.
 A web-only upgrade can also observe an older running engine through its existing
 event stream and cached state. This compatibility recorder retires automatically
-when the engine provides native traces; historical boundaries remain explicitly
-unknown where the older runtime did not expose them.
+when the engine provides native traces. Existing local runtime logs backfill model
+phases, including intervals that were previously labelled awaiting runtime events.
+The adapter exports structural lifecycle metadata, never raw log bodies, prompts,
+request headers, or generated tool arguments.
 Commands show their outcome and duration; tool results, code blocks, and live plans
 remain expandable or readable in the chat. A message sent during work steers the active turn.
 

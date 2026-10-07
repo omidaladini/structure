@@ -2,9 +2,10 @@ import type {TraceAgent,TraceSpan,TraceTurn,TraceSnapshot,TraceDelta,Category} f
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el;};
 export const duration=(ms:number)=>{ms=Math.max(0,ms);return ms<1000?`${Math.round(ms)}ms`:ms<60000?`${(ms/1000).toFixed(ms<10000?1:0)}s`:ms<3600000?`${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`:`${Math.floor(ms/3600000)}h ${Math.floor(ms/60000)%60}m`;};
 const clock=(at:number)=>new Date(at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-const labels:Record<Category,string>={llm:'Model output',tool:'Tool / command',agent:'Agents',user:'User input',waiting:'Waiting',error:'Error',unknown:'Unknown'};
+const labels:Record<Category,string>={llm:'Model',tool:'Tool / command',agent:'Agents',user:'User input',waiting:'Waiting',error:'Error',unknown:'Unknown'};
 const color:Record<Category,string>={llm:'model',tool:'tool',agent:'agent',user:'input',waiting:'idle',error:'error',unknown:'unknown'};
 const elapsed=(s:TraceSpan,now:number)=>s.durationMs??Math.max(0,(s.end??now)-s.start);
+const modelCount=(spans:TraceSpan[])=>spans.filter(s=>s.metadata.modelRequest).length;
 const toolCount=(spans:TraceSpan[])=>new Set(spans.filter(s=>s.metadata.toolCall).map(s=>s.metadata.operationId||s.id)).size;
 type AgentView={el:HTMLElement;name:HTMLButtonElement;status:HTMLElement;stats:HTMLElement;track:HTMLElement;bars:Map<string,HTMLButtonElement>;detail:HTMLElement;list:HTMLElement;rows:Map<string,HTMLElement>;items:TraceSpan[]};
 export class ActivityView {
@@ -57,8 +58,8 @@ export class ActivityView {
     const all=[...this.spans.values()],open=all.filter(s=>s.end===null),active=new Set(open.map(s=>s.agentId)),errors=all.filter(s=>s.status==='error').length;
     const turns=[...this.turns.values()],running=open.length>0||turns.some(t=>t.end===null&&t.status==='inProgress');const end=running?b.now:Math.max(...turns.map(t=>t.end||t.start),...all.map(s=>s.end||s.start),b.start);
     const start=Math.min(...turns.map(t=>t.start),...all.map(s=>s.start),end);
-    this.summary.textContent=`${running?'Running':turns.length?'Completed / idle':'Ready'} · ${duration(end-start)} · ${this.agents.size} agent${this.agents.size===1?'':'s'} · ${active.size} active · ${toolCount(all)} observed tools · ${errors} errors · Model calls —`;
-    this.summary.title='Counts cover retained observations. Codex does not expose complete model-call telemetry.';
+    this.summary.textContent=`${running?'Running':turns.length?'Completed / idle':'Ready'} · ${duration(end-start)} · ${this.agents.size} agent${this.agents.size===1?'':'s'} · ${active.size} active · ${toolCount(all)} observed tools · ${errors} errors · Model requests ${modelCount(all)||'—'} observed`;
+    this.summary.title='Counts cover retained observations. Model request counts cover requests observed in local runtime logs.';
     for(const [id,v] of this.views){const current=open.filter(s=>s.agentId===id),latest=current.at(-1);v.status.textContent=current.length?`${current.length>1?current.length+' concurrent · ':''}${this.label(latest!)} · ${duration(b.now-latest!.start)}`:this.agents.get(id)?.status||'Unknown';
       for(const [spanId,row] of v.rows){const s=this.spans.get(spanId);if(s?.end===null)row.querySelector('.trace-duration')!.textContent=duration(elapsed(s,b.now));}
     }
@@ -96,7 +97,7 @@ export class ActivityView {
       }
       v.name.textContent=(this.expanded.has(agent.id)?'▾ ':'▸ ')+(agent.parentId?'↳ ':'')+agent.name;v.name.title=agent.task||agent.id;v.name.setAttribute('aria-expanded',String(this.expanded.has(agent.id)));
       const spans=all.filter(s=>s.agentId===agent.id).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));const turns=[...this.turns.values()].filter(t=>t.agentId===agent.id);
-      v.stats.textContent=`${turns.length} turns · ${toolCount(spans)} tools · ${spans.filter(s=>s.status==='error').length} errors · LLM calls —`;v.stats.title='Observed tools in retained history. Model-call count unavailable.';
+      v.stats.textContent=`${turns.length} turns · ${toolCount(spans)} tools · ${spans.filter(s=>s.status==='error').length} errors · Model requests ${modelCount(spans)||'—'}`;v.stats.title='Observed tools in retained history. Model requests counted from observed local runtime logs.';
       v.el.classList.toggle('has-error',spans.some(s=>s.status==='error'));this.bars(v.track,v.bars,spans);
       v.detail.hidden=!this.expanded.has(agent.id);
       const items=this.visibleSpans(spans),oldAnchor=v.items[Math.floor(v.list.scrollTop/46)]?.id,oldOffset=v.list.scrollTop%46;
@@ -104,7 +105,7 @@ export class ActivityView {
       if(!v.detail.hidden)this.renderRows(v);
     }
     for(const [id,v] of this.views)if(!ids.has(id)){v.el.remove();this.views.delete(id);}
-    this.note.textContent=`Native timestamps are exact when supplied. Sampled/unknown placement is marked in span details. Model output is not a model-call count. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
+    this.note.textContent=`Native timestamps are exact when supplied. Sampled/unknown placement is marked in span details. Model waits and generation use local runtime telemetry where available. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
     this.renderInspector();this.tick();
     if(anchor!==undefined&&anchorEl?.el.isConnected)this.panel.scrollTop+=anchorEl.el.getBoundingClientRect().top-anchor;
   }

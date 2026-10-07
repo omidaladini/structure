@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { dirname } from 'node:path';
+import { RuntimeModelReader } from './runtime-model.js';
 import { TraceJournal, type TraceDelta, type TraceSnapshot } from './execution-trace.js';
 import { applyEvent, type Thread } from './state.js';
 import { atomic, jsonFile, localCall } from './io.js';
@@ -28,6 +30,7 @@ export const encodeEvent=(type:string,data:unknown)=>`event: ${type}\ndata: ${JS
 // process ownership. Modern engines keep recording in the engine as usual.
 export class LegacyTrace {
   private journal=new TraceJournal();
+  private modelReader?:RuntimeModelReader;
   private threads=new Map<string,Thread>();
   private requests=new Map<string,any>();
   private upstream?:http.ClientRequest;
@@ -42,9 +45,10 @@ export class LegacyTrace {
   constructor(private socketPath:string,private file:string){}
   async start(){
     try{const saved=await jsonFile(this.file);if(saved?.version===2)this.journal=new TraceJournal(saved);}catch(e){console.error('Compatibility trace history:',String(e));}
+    this.modelReader=new RuntimeModelReader(dirname(dirname(this.file)),this.journal);
     this.connect();
     this.timers.push(setInterval(()=>{if(this.active){const delta=this.journal.drain(Date.now());if(delta)this.broadcast('trace',delta);}},150));
-    this.timers.push(setInterval(()=>void this.poll(),1000));
+    this.timers.push(setInterval(()=>{void this.poll();if(this.active)this.modelReader?.poll();},1000));
     this.timers.push(setInterval(()=>{if(this.active)void this.save();},5000));
   }
   listen(fn:(type:string,data:TraceDelta|TraceSnapshot)=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
@@ -56,12 +60,12 @@ export class LegacyTrace {
   }
   private snapshot(data:any){
     if(data.trace?.version===2){
-      this.native=true;this.active=false;this.upstream?.destroy();
+      this.native=true;this.active=false;this.modelReader?.close();this.upstream?.destroy();
       for(const timer of this.timers)clearInterval(timer);this.timers=[];
       return;
     }
     if(!Array.isArray(data.threads))return;
-    if(!this.active&&this.journal.spans.size===0&&data.activity)this.journal=new TraceJournal(data.activity);
+    if(!this.active&&this.journal.spans.size===0&&data.activity){this.modelReader?.close();this.journal=new TraceJournal(data.activity);this.modelReader=new RuntimeModelReader(dirname(dirname(this.file)),this.journal);}
     this.active=true;
     const changed=this.journal.runId!==data.mainId;
     if(changed&&this.journal.runId)this.journal.close(Date.now(),true);
@@ -117,7 +121,7 @@ export class LegacyTrace {
     return this.saving;
   }
   async stop(){
-    this.closed=true;clearTimeout(this.retry);for(const timer of this.timers)clearInterval(timer);this.upstream?.destroy();
+    this.closed=true;this.modelReader?.close();clearTimeout(this.retry);for(const timer of this.timers)clearInterval(timer);this.upstream?.destroy();
     if(this.active){for(const id of this.threads.keys())this.journal.unavailable(id,Date.now());await this.save();}
   }
 }
