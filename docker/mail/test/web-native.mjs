@@ -99,6 +99,10 @@ try {
   const started=await browser('state');const id=started.mainId;assert(id);
   const duplicate=await browser('send',first);assert.equal(duplicate.status,'accepted');await until(()=>calls===1);
   await until(async()=> (await local('/state')).threads.find(t=>t.id===id)?.turns[0]?.status==='completed');
+  const trace=(await local('/state')).trace;
+  assert.equal(trace.version,2);assert.equal(trace.runId,id);
+  const output=trace.spans.find(s=>s.kind==='responseOutput');assert(output);assert.equal(output.timing,'native');assert(output.end>=output.start);assert.equal(trace.modelCalls,null);
+  console.log('PASS native timestamped output spans, turn identity, and honest model telemetry');
   console.log('PASS browser auth, origin, first send and duplicate suppression');
   // Attach another real protocol client to the existing active engine.
   const ws=new WebSocket('ws://127.0.0.1:4545');await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
@@ -132,8 +136,8 @@ try {
   await stop(engine);engine=launch('codex-engine');
   const restored=await until(async()=> {const s=await local('/state');return s.ready&&s.threads.find(t=>t.id===id)?.turns.length===2?s:null;});
   assert.equal(restored.mainId,id);
-  assert(restored.activity.rows.some(row=>row.id===id&&row.spans.length>=2), 'Activity history lost across engine restart');
-  assert.equal(restored.activity.version,1);
+  assert(restored.trace.spans.filter(s=>s.agentId===id).length>=2, 'Activity history lost across engine restart');
+  assert.equal(restored.trace.version,2);
   assert.equal((await browser('send',first)).status,'accepted');assert.equal(calls,2);
   console.log('PASS engine restart restores thread and persistent send identity');
   if (process.env.TEST_MAIL === '1') {

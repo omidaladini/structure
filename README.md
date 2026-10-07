@@ -115,17 +115,26 @@ native Codex tab and `/codex/` web chat share that conversation while it is open
 The menu, Claude, OpenCode, and browser visits do not start a Codex backend.
 The browser shows streaming replies, expandable tool activity, earlier messages,
 and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
-The sidebar’s **Activity timeline** shows colored model, tool/command, agent-wait,
-input, idle, and error intervals for the main agent and children. Tap an agent for
-its current activity, or a bar to inspect an earlier interval; choose a time window
-and use Live to return to now. The inspector includes observed commands and background
-processes. Recording continues with the browser closed and retains up to 24 hours
-of recent observations (bounded to 2,000 intervals). Recording begins when this
-version starts; older tool timings are not reconstructed. Browser disconnects freeze
-the display, and engine restart gaps remain blank. Child and background-process
-observations refresh about once a second, so sampled boundaries can lag.
-Background commands can run alongside model activity; the inspector lists the
-observed processes. Monitoring never resumes completed agents.
+The sidebar’s **Activity** page is a live Codex execution trace: a compact session
+overview and aligned timelines for the main agent and its children. Expand an agent
+to inspect individual operations, including overlapping commands, file edits,
+searches, public model output, messages, waits, and errors. Select a span for its
+input/output preview, timing source, exit code, turn, and agent relationships.
+Use 1-minute through 1-hour windows or Full run, pan and zoom (also Ctrl-wheel),
+and return to Live whenever you want. Expanded rows are virtualized for long runs.
+
+Native item timestamps are used where Codex supplies them. Child history and
+background processes have a passive polling fallback; sampled boundaries can lag.
+Items found only in completed history appear as explicitly untimed markers with
+native duration when available. Codex does **not** expose complete model-request
+boundaries: model output is labelled as output, model-call counts show unavailable,
+and unreported work remains unknown. Monitoring never resumes a child agent.
+
+Recording continues with the browser closed and retains up to 24 hours, bounded to
+8,000 spans and approximately 6 million serialized characters. Counts cover retained
+observations. Existing coarse history is migrated as labelled legacy intervals.
+Disconnects freeze the clock; recording gaps remain explicit. Observability does
+not change harness startup or shutdown, and opening Activity cannot start Codex.
 Commands show their outcome and duration; tool results, code blocks, and live plans
 remain expandable or readable in the chat. A message sent during work steers the active turn.
 

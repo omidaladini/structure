@@ -1,48 +1,35 @@
 import puppeteer from 'puppeteer-core';
 import assert from 'node:assert/strict';
 const now=Date.now();
-const span=(id,start,end,kind,label,details=[])=>({id,start:now+start,end:end===null?null:now+end,kind,label,details,sampled:false});
-const rows=[
- {id:'main',parentId:null,name:'Codex',task:'Coordinate the workspace review',observedAt:now,spans:[span('m1',-280000,-220000,'model','Model working'),span('m2',-220000,-190000,'tool','Running command',['rg --files src']),span('m3',-190000,-140000,'model','Model working'),span('m4',-140000,null,'agent','Waiting for agents',['Waiting for Atlas and Nova'])]},
- {id:'atlas',parentId:'main',name:'Atlas',task:'Verify the API and reconnect behavior',observedAt:now,spans:[span('a1',-190000,-105000,'model','Model working'),span('a2',-105000,null,'tool','Running command',['npm test -- --runInBand'])]},
- {id:'nova',parentId:'main',name:'Nova',task:'Review interface accessibility',observedAt:now,spans:[span('n1',-190000,-150000,'model','Model working'),span('n2',-150000,-95000,'tool','Waiting for tool',['browser / inspect_page']),span('n3',-95000,-45000,'model','Model working'),span('n4',-45000,null,'idle','Completed')]},
-];
-const snapshot={app:'all-preview',ready:true,mainId:'main',threads:[{id:'main',turns:[]}],cursors:{},requests:[],activity:{version:1,at:now,rows}};
-const browser=await puppeteer.launch({executablePath:process.env.PUPPETEER_EXECUTABLE_PATH||'/usr/bin/chromium-browser',args:['--no-sandbox','--disable-dev-shm-usage']});
+const span=(id,agent,start,end,category,label,extra={})=>({id,agentId:agent,turnId:'turn-'+agent,parentSpanId:null,start:now+start,end:end===null?null:now+end,category,kind:category==='tool'?'shellCommand':'reasoningOutput',label,status:end===null?'running':'completed',timing:'native',endTiming:end===null?undefined:'native',relatedAgentIds:[],metadata:category==='tool'?{command:label,toolCall:true}: {},...extra});
+const agents=[{id:'main',parentId:null,name:'Codex',task:'Coordinate parser repair',start:now-280000,status:'running',observedAt:now},{id:'atlas',parentId:'main',name:'Atlas',task:'Test parser boundaries',start:now-220000,status:'running',observedAt:now},{id:'nova',parentId:'main',name:'Nova',task:'Review error reporting',start:now-200000,status:'idle',observedAt:now}];
+const spans=[span('m1','main',-280000,-250000,'llm','Plan parser investigation'),span('m2','main',-250000,-240000,'agent','Spawn Atlas',{kind:'agentSpawn',relatedAgentIds:['atlas'],metadata:{input:'Investigate parser boundaries',toolCall:true}}),span('m3','main',-210000,null,'waiting','Wait for Atlas',{kind:'agentWait',relatedAgentIds:['atlas']}),span('a1','atlas',-210000,-170000,'llm','Analyze parser state'),span('a2','atlas',-170000,null,'tool','cargo test parser'),span('a3','atlas',-160000,null,'tool','Read src/parser.rs',{kind:'fileRead'}),span('n1','nova',-190000,-140000,'tool','rg error src'),span('n2','nova',-140000,-130000,'tool','cargo test errors',{status:'error',metadata:{command:'cargo test errors',exitCode:1,output:'Assertion failed: expected parse error',toolCall:true}})];
+const turns=agents.map(a=>({id:a.id+'/turn/t',agentId:a.id,nativeId:'turn-'+a.id,start:a.start,end:a.id==='nova'?now-130000:null,status:a.id==='nova'?'failed':'inProgress',timing:'native'}));
+const trace={version:2,runId:'main',at:now,revision:1,agents,spans,turns,dropped:0,modelCalls:null};
+const snapshot={app:'Trace preview',ready:true,mainId:'main',threads:agents.map(a=>({id:a.id,parentThreadId:a.parentId,agentNickname:a.name,status:{type:a.status==='running'?'active':'idle'},turns:[]})),cursors:{},requests:[],trace};
+const browser=await puppeteer.launch({executablePath:process.env.PUPPETEER_EXECUTABLE_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
 try{
- const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- await page.setViewport({width:1440,height:1000});
- await page.evaluateOnNewDocument(snapshot=>{
-  class FakeSource extends EventTarget{constructor(){super();window.testStream=this;setTimeout(()=>this.dispatchEvent(new MessageEvent('snapshot',{data:JSON.stringify(snapshot)})),50);}close(){}}
-  window.EventSource=FakeSource;window.fetch=()=>Promise.resolve(new Response('{}',{status:200}));
- },snapshot);
+ const page=await browser.newPage(),errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('PAGE ERROR',e.stack)});await page.setViewport({width:1440,height:1100});
+ await page.evaluateOnNewDocument(snapshot=>{class FakeSource extends EventTarget{constructor(){super();window.testStream=this;if(!window.fixtureSent){window.fixtureSent=true;setTimeout(()=>this.dispatchEvent(new MessageEvent('snapshot',{data:JSON.stringify(snapshot)})),50)}}close(){}}window.EventSource=FakeSource;window.fetch=()=>Promise.resolve(new Response('{}',{status:200}));},snapshot);
  await page.goto('http://127.0.0.1:4546/codex/');await page.waitForFunction(()=>document.querySelector('#connection').textContent.includes('Connected'));
- await page.click('#menu');await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=-1);await page.click('#open-activity');await page.waitForSelector('.timeline-span');
- assert.equal(await page.$eval('#scroll',n=>n.hidden),true);
- assert.equal(await page.$$eval('.timeline-row',n=>n.length),3);
- await page.click('.timeline-row:nth-child(2) .timeline-name');
- await page.waitForFunction(()=>document.querySelector('.inspector-command')?.textContent==='npm test -- --runInBand');
- await page.screenshot({path:'/artifacts/activity-desktop.png'});
- const bar=await page.$('.timeline-row:nth-child(2) .state-tool');await bar.focus();
- await new Promise(r=>setTimeout(r,1200));assert.equal(await bar.evaluate(n=>document.activeElement===n),true,'clock tick replaced focused bar');
- await bar.click();assert.match(await page.$eval('.monitor-connection',n=>n.textContent),/History/);
- await page.select('.monitor-toolbar select','60000');
- await page.click('.monitor-toolbar .quiet-button');
- await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
- await page.waitForFunction(()=>document.querySelector('#connection').textContent.includes('Connected'));
- if(await page.$eval('#activity-panel',n=>n.hidden)){await page.click('#menu');await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=-1);await page.click('#open-activity');}
- await page.select('.monitor-toolbar select','300000');
- await page.click('.timeline-row:nth-child(2) .timeline-name');
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().right<=0);
- await page.screenshot({path:'/artifacts/activity-mobile.png'});
- await page.evaluate(()=>window.testStream.onerror());
- const frozen=await page.$eval('.inspector-duration',n=>n.textContent);await new Promise(r=>setTimeout(r,1300));
- assert.equal(await page.$eval('.inspector-duration',n=>n.textContent),frozen);
- assert.match(await page.$eval('.monitor-connection',n=>n.textContent),/Disconnected/);
- await page.evaluate(snapshot=>window.testStream.dispatchEvent(new MessageEvent('snapshot',{data:JSON.stringify(snapshot)})),snapshot);
- await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);await page.screenshot({path:'/artifacts/activity-dark.png'});
- await page.click('.monitor-heading button');await page.waitForFunction(()=>document.querySelector('#activity-panel').hidden);
- assert.equal(await page.$eval('.composer-area',n=>n.hidden),false);assert.deepEqual(errors,[]);
- console.log('PASS activity UI: parallel colored lanes, interval inspection, time windows, stable focus, local clock, disconnect freeze, mobile/dark, return to chat');
+ await page.click('#menu');await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=-1);await page.click('#open-activity');await page.waitForSelector('.trace-agent');assert.equal(await page.$$eval('.trace-agent',a=>a.length),3);
+ await page.click('.trace-agent:nth-child(2) .timeline-name');await page.waitForSelector('.trace-span-row');
+ const bars=await page.$$eval('.trace-agent:nth-child(2) .trace-span-row .trace-bar',a=>a.map(e=>({left:e.getBoundingClientRect().left,width:e.getBoundingClientRect().width,top:e.getBoundingClientRect().top})));
+ assert(bars.every(b=>b.width>0),'CSS time positioning produced zero width');assert(bars[1].top!==bars[2].top,'overlapping tools did not get separate rows');
+ const active=await page.$('.trace-agent:nth-child(2) .trace-span-row[data-span="a2"] .trace-operation');await active.click();await page.waitForFunction(()=>document.querySelector('.inspector-heading h2')?.textContent==='cargo test parser');await active.focus();
+ const before=await page.$eval('.trace-agent:nth-child(2) .trace-span-row[data-span="a2"] .trace-bar',n=>n.getBoundingClientRect().width);await new Promise(r=>setTimeout(r,1400));assert.equal(await active.evaluate(n=>document.activeElement===n),true);const after=await page.$eval('.trace-agent:nth-child(2) .trace-span-row[data-span="a2"] .trace-bar',n=>n.getBoundingClientRect().width);assert(after>before,'active span did not grow');
+ const scroll=await page.$eval('#activity-panel',n=>n.scrollTop);await page.evaluate(delta=>window.testStream.dispatchEvent(new MessageEvent('trace',{data:JSON.stringify(delta)})),{runId:'main',at:now+1600,revision:2,agents:[],turns:[],spans:[span('a4','atlas',-10000,null,'tool','npm test')],removed:[],dropped:0,modelCalls:null});
+ await page.waitForFunction(()=>document.querySelectorAll('.trace-agent:nth-child(2) .trace-span-row').length===4);assert.equal(await page.$eval('.trace-agent:nth-child(2) .timeline-name',n=>n.getAttribute('aria-expanded')),'true');assert(Math.abs(await page.$eval('#activity-panel',n=>n.scrollTop)-scroll)<2,'new span moved vertical position');
+ await page.screenshot({path:'/artifacts/trace-desktop.png'});
+ await page.click('[aria-label="Pan earlier"]');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent.includes('History'));const axis=await page.$eval('.trace-axis',n=>n.textContent);await new Promise(r=>setTimeout(r,1100));assert.equal(await page.$eval('.trace-axis',n=>n.textContent),axis,'history jumped toward Now');
+ await page.click('[aria-label="Zoom in"]');await page.select('.monitor-toolbar select','full');await page.click('.monitor-toolbar .quiet-button');
+ await page.click('.trace-agent:nth-child(3) .timeline-name');await page.waitForSelector('.trace-span-row[data-span="n2"] .trace-operation');await page.click('.trace-span-row[data-span="n2"] .trace-operation');await page.waitForFunction(()=>document.querySelector('.inspector-command')?.textContent.includes('command')||document.querySelector('.inspector-heading h2')?.textContent==='cargo test errors');assert.match(await page.$eval('.activity-inspector',n=>n.textContent),/Assertion failed/);assert.match(await page.$eval('.activity-inspector',n=>n.textContent),/Previous: rg error src/);
+ await page.setViewport({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:'/artifacts/trace-mobile.png'});
+ await page.emulateMediaFeatures([{name:'prefers-color-scheme',value:'dark'}]);await page.screenshot({path:'/artifacts/trace-dark.png'});
+ // A long run uses bounded expanded DOM while preserving the full trace model.
+ const many=Array.from({length:3000},(_,i)=>span('bulk'+i,'atlas',-290000+i*80,-289960+i*80,'tool','Read file '+i));
+ await page.evaluate(delta=>window.testStream.dispatchEvent(new MessageEvent('trace',{data:JSON.stringify(delta)})),{runId:'main',at:now+3000,revision:3,agents:[],turns:[],spans:many,removed:[],dropped:0,modelCalls:null});await new Promise(r=>setTimeout(r,200));assert((await page.$$eval('.trace-span-row',n=>n.length))<60,'expanded trace was not virtualized');
+ await page.evaluate(()=>window.testStream.onerror());await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent.includes('Disconnected'));const frozen=await page.$eval('.trace-chart',n=>n.style.getPropertyValue('--trace-now'));await new Promise(r=>setTimeout(r,1300));assert.equal(await page.$eval('.trace-chart',n=>n.style.getPropertyValue('--trace-now')),frozen);assert.match(await page.$eval('.monitor-connection',n=>n.textContent),/Disconnected/);
+ await page.click('.monitor-heading button');await page.waitForFunction(()=>document.querySelector('#activity-panel').hidden);assert.deepEqual(errors,[]);
+ console.log('PASS execution trace UI: concurrency, virtualized expansion, stable focus/scroll, live growth, pan/zoom/full-run, inspection, history, errors, mobile/dark, disconnect freeze');
 }finally{await browser.close()}

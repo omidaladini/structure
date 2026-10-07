@@ -267,7 +267,7 @@ function connect() {
   };
   const on = (type: string, fn: (data: any)=>void) => stream!.addEventListener(type,event => { fn(JSON.parse((event as MessageEvent).data)); schedule(); });
   on('snapshot',data => {
-    monitor.replace(data.activity);
+    monitor.replace(data.trace);
     mainId = data.mainId; threads = new Map(data.threads.map((t:Thread)=>[t.id,t])); cursors = data.cursors; requests = new Map(data.requests.map((r:any)=>[r.id,r]));
     if (selected && !threads.has(selected)) selected = null;
     $('app-name').textContent = data.app; document.title = `${data.app} · Codex`;
@@ -276,8 +276,8 @@ function connect() {
     if (pending) notice('A message is awaiting delivery confirmation. Check delivery before sending it again.');
     else notice('');
   });
-  on('activitySnapshot',data=>monitor.replace(data));
-  on('activity',data => monitor.update(data.at,data.row));
+  on('traceSnapshot',data=>monitor.replace(data));
+  on('trace',data => monitor.update(data));
   on('thread',t => { mergeThread(t); });
   on('main',data => { if (selected === mainId) selected = null; mainId = data.mainId; });
   on('cursor',data => cursors[data.id] = data.cursor);

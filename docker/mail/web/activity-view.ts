@@ -1,118 +1,135 @@
-import type { ActivityRow, ActivitySnapshot, ActivitySpan, ActivityKind } from '../src/web/activity.js';
-const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {const el=document.createElement(tag);el.className=cls;el.textContent=text;return el;};
-export const duration = (ms: number) => { const s=Math.max(0,Math.floor(ms/1000));return s<60?`${s}s`:s<3600?`${Math.floor(s/60)}m ${s%60}s`:`${Math.floor(s/3600)}h ${Math.floor(s%3600/60)}m`; };
-const clock = (at: number) => new Date(at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
-const labels: Record<ActivityKind,string> = {model:'Model',tool:'Tool / command',agent:'Other agents',input:'Your input',idle:'Idle / done',error:'Error',unknown:'Unavailable'};
-
-// Presentation only. Replace this renderer without changing recording or transport.
+import type {TraceAgent,TraceSpan,TraceTurn,TraceSnapshot,TraceDelta,Category} from '../src/web/execution-trace.js';
+const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el;};
+export const duration=(ms:number)=>{ms=Math.max(0,ms);return ms<1000?`${Math.round(ms)}ms`:ms<60000?`${(ms/1000).toFixed(ms<10000?1:0)}s`:ms<3600000?`${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`:`${Math.floor(ms/3600000)}h ${Math.floor(ms/60000)%60}m`;};
+const clock=(at:number)=>new Date(at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const labels:Record<Category,string>={llm:'Model output',tool:'Tool / command',agent:'Agents',user:'User input',waiting:'Waiting',error:'Error',unknown:'Unknown'};
+const color:Record<Category,string>={llm:'model',tool:'tool',agent:'agent',user:'input',waiting:'idle',error:'error',unknown:'unknown'};
+const elapsed=(s:TraceSpan,now:number)=>s.durationMs??Math.max(0,(s.end??now)-s.start);
+const toolCount=(spans:TraceSpan[])=>new Set(spans.filter(s=>s.metadata.toolCall).map(s=>s.metadata.operationId||s.id)).size;
+type AgentView={el:HTMLElement;name:HTMLButtonElement;status:HTMLElement;stats:HTMLElement;track:HTMLElement;bars:Map<string,HTMLButtonElement>;detail:HTMLElement;list:HTMLElement;rows:Map<string,HTMLElement>;items:TraceSpan[]};
 export class ActivityView {
-  rows = new Map<string, ActivityRow>();
-  visible = false;
-  private online = false;
-  private offset = 0;
-  private frozen = Date.now();
-  private end: number | null = null;
-  private window = 300_000;
-  private selected: {id:string;at:number|null;spanId?:string} | null = null;
-  private laneViews = new Map<string,{el:HTMLElement;name:HTMLButtonElement;status:HTMLElement;track:HTMLElement;bars:Map<string,HTMLButtonElement>}>();
-  private panel = document.getElementById('activity-panel')!;
-  private lanes = make('div','timeline-lanes');
-  private inspector = make('section','activity-inspector');
-  private axis = make('div','timeline-axis');
-  private status = make('span','monitor-connection');
-  private live = make('button','quiet-button','Live');
-  private range = make('select');
-  private empty = make('p','monitor-empty','Activity will appear here when Codex connects.');
-  constructor(private onChat:(id:string)=>void) {
-    const heading=make('div','monitor-heading');
-    const title=make('div');title.append(make('p','eyebrow','YOUR AGENTS, OVER TIME'),make('h1','','Activity'));
-    const back=make('button','quiet-button','Back to chat ↗');back.onclick=()=>onChat('');
-    heading.append(title,back);
-    const toolbar=make('div','monitor-toolbar');
-    this.range.setAttribute('aria-label','Timeline time window');
-    for(const [value,label] of [[60000,'1 minute'],[300000,'5 minutes'],[900000,'15 minutes'],[3600000,'1 hour'],[86400000,'24 hours']] as const){const option=make('option','',label);option.value=String(value);this.range.append(option);}
-    this.range.value=String(this.window);this.range.onchange=()=>{this.window=+this.range.value;this.render();};
-    const previous=make('button','icon-button','‹');previous.setAttribute('aria-label','Earlier activity');previous.onclick=()=>{this.end=(this.end??this.now())-this.window/2;this.render();};
-    const next=make('button','icon-button','›');next.setAttribute('aria-label','Later activity');next.onclick=()=>{const end=(this.end??this.now())+this.window/2;this.end=end>=this.now()?null:end;this.render();};
-    this.live.onclick=()=>{this.end=null;this.selected=null;this.render();};
-    toolbar.append(this.status,previous,next,this.range,this.live);
-    const legend=make('div','activity-legend');
-    for(const [kind,label] of Object.entries(labels)){const item=make('span','legend-item');item.append(make('i','state-'+kind),document.createTextNode(label));legend.append(item);}
-    const chart=make('div','timeline-chart');chart.append(this.axis,this.lanes,this.empty);
-    this.panel.append(heading,toolbar,legend,chart,this.inspector,make('p','monitor-note','Recent activity is kept for up to 24 hours. Blank time has no recorded observation. Tool and remote work share the blue color.'));
-    setInterval(()=>{if(!document.hidden)this.render();},1000);
+  visible=false;
+  private agents=new Map<string,TraceAgent>();private spans=new Map<string,TraceSpan>();private turns=new Map<string,TraceTurn>();
+  private runId:string|null=null;private revision=-1;private dropped=0;private expanded=new Set<string>();private selected:string|null=null;
+  private online=false;private offset=0;private frozen=Date.now();private end:number|null=null;private window=300000;private full=false;private scheduled=false;
+  private panel=document.getElementById('activity-panel')!;
+  private chart=make('div','trace-chart');private lanes=make('div','trace-agents');private views=new Map<string,AgentView>();
+  private summary=make('p','trace-summary');private summaryTrack=make('div','trace-track trace-summary-track');private summaryBars=new Map<string,HTMLButtonElement>();
+  private status=make('span','monitor-connection');private live=make('button','quiet-button','Live');private range=make('select');
+  private axis=make('div','trace-axis');private inspector=make('section','activity-inspector');private note=make('p','monitor-note');private empty=make('p','monitor-empty','No execution spans recorded yet.');
+  private inspectSignature='';private counter=0;
+  constructor(private onChat:(id:string)=>void){
+    const heading=make('div','monitor-heading'),title=make('div');title.append(make('p','eyebrow','CODEX / EXECUTION TRACE'),make('h1','','Activity'));
+    const back=make('button','quiet-button','Back to chat ↗');back.onclick=()=>onChat('');heading.append(title,back);
+    const toolbar=make('div','monitor-toolbar');this.range.setAttribute('aria-label','Trace time window');
+    for(const [v,l] of [['60000','1 minute'],['300000','5 minutes'],['900000','15 minutes'],['3600000','1 hour'],['full','Full run']]){const option=make('option','',l);option.value=v;this.range.append(option);}
+    this.range.value=String(this.window);this.range.onchange=()=>{this.full=this.range.value==='full';if(!this.full)this.window=+this.range.value;this.schedule();};
+    const previous=make('button','icon-button','‹'),next=make('button','icon-button','›');previous.setAttribute('aria-label','Pan earlier');next.setAttribute('aria-label','Pan later');
+    previous.onclick=()=>this.pan(-.5);next.onclick=()=>this.pan(.5);
+    const zoomIn=make('button','icon-button','+'),zoomOut=make('button','icon-button','−');zoomIn.setAttribute('aria-label','Zoom in');zoomOut.setAttribute('aria-label','Zoom out');zoomIn.onclick=()=>this.zoom(.5,.5);zoomOut.onclick=()=>this.zoom(2,.5);
+    this.live.onclick=()=>{this.end=null;this.schedule();};toolbar.append(this.status,previous,next,zoomIn,zoomOut,this.range,this.live);
+    const legend=make('div','activity-legend');for(const [kind,label] of Object.entries(labels)){const item=make('span','legend-item');item.append(make('i','state-'+color[kind as Category]),document.createTextNode(label));legend.append(item);}
+    const overview=make('div','trace-overview');overview.append(make('span','trace-overview-label','Codex session'),this.summaryTrack);
+    this.axis.append(make('span','','AGENT / OPERATION'),make('div','axis-times'));for(let i=0;i<5;i++)this.axis.lastElementChild!.append(make('span'));
+    this.chart.append(this.axis,overview,this.lanes,this.empty);
+    this.panel.append(heading,this.summary,toolbar,legend,this.chart,this.inspector,this.note);
+    this.chart.addEventListener('wheel',event=>{if(!event.ctrlKey)return;event.preventDefault();const track=(event.target as HTMLElement).closest('.trace-track')||this.summaryTrack;const rect=track.getBoundingClientRect();this.zoom(event.deltaY>0?1.3:1/1.3,Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)));},{passive:false});
+    setInterval(()=>{if(!this.visible||document.hidden)return;this.tick();if(++this.counter%5===0&&this.end===null)this.schedule();},1000);
   }
-  replace(snapshot?: ActivitySnapshot) { if(!snapshot)return;this.offset=snapshot.at-Date.now();this.rows=new Map(snapshot.rows.map(r=>[r.id,r]));this.render(); }
-  update(at:number,row:ActivityRow) {this.offset=at-Date.now();this.rows.set(row.id,row);this.render();}
-  setOnline(value:boolean) {if(this.online&&!value)this.frozen=this.now();this.online=value;this.render();}
-  now() {return this.online?Date.now()+this.offset:this.frozen;}
-  selectAgent(id:string) {this.inspect(id,this.end);}
-  private inspect(id:string,at:number|null,spanId?:string) {this.selected={id,at,spanId};this.render();this.inspector.scrollIntoView({block:'nearest'});}
-  show() {this.visible=true;this.panel.hidden=false;this.render();}
-  hide() {this.visible=false;this.panel.hidden=true;}
-  current(id:string) {return this.rows.get(id)?.spans.at(-1);}
-  private render() {
-    if(!this.visible)return;
-    const now=this.now(),end=this.end??now,start=end-this.window;
-    this.status.textContent=!this.online?'Disconnected · paused':this.end===null?'Live activity':'History · '+clock(end);
-    this.status.classList.toggle('online',this.online&&this.end===null);
-    this.live.classList.toggle('active',this.end===null);this.live.disabled=!this.online;
-    this.axis.replaceChildren(make('span','','AGENT'),make('div','axis-times'));
-    const ticks=this.axis.lastElementChild!;
-    for(let i=0;i<=4;i++)ticks.append(make('span','',i===4&&this.end===null?'NOW':clock(start+i*this.window/4)));
-    const keep=new Set<string>();
-    const rows=[...this.rows.values()].sort((a,b)=>Number(!!a.parentId)-Number(!!b.parentId)||a.spans[0]?.start-b.spans[0]?.start);
-    this.empty.hidden=!!rows.length;
-    for(const row of rows){
-      keep.add(row.id);let view=this.laneViews.get(row.id);
-      if(!view){
-        const el=make('div','timeline-row'),label=make('div','timeline-label'),name=make('button','timeline-name',row.name),status=make('span','timeline-status'),track=make('div','timeline-track');
-        name.onclick=()=>this.inspect(row.id,this.end);
-        track.onclick=event=>{if(event.target!==track)return;const box=track.getBoundingClientRect();const at=(this.end??this.now())-this.window+Math.max(0,Math.min(1,(event.clientX-box.left)/box.width))*this.window;this.end=this.end??this.now();this.inspect(row.id,at);};
-        label.append(name,status);el.append(label,track);this.lanes.append(el);view={el,name,status,track,bars:new Map()};this.laneViews.set(row.id,view);
-      }
-      const inspectedAt=this.selected?.at??this.end;
-      const latest=inspectedAt===null?row.spans.at(-1):row.spans.find(s=>s.start<=inspectedAt&&(s.end===null?inspectedAt<=now:inspectedAt<s.end));view.name.textContent=(row.parentId?'↳ ':'')+row.name;
-      view.name.title=row.task||row.name;
-      view.el.classList.toggle('selected',this.selected?.id===row.id);
-      view.status.textContent=latest?latest.label+' · '+duration((inspectedAt??latest.end??now)-latest.start):'No observation';
-      view.status.dataset.kind=latest?.kind||'unknown';
-      const visible=new Set<string>();
-      for(const span of row.spans){
-        const right=Math.min(end,span.end??now),left=Math.max(start,span.start);
-        if(right<start||left>end||right<left)continue;
-        visible.add(span.id);let bar=view.bars.get(span.id);
-        if(!bar){bar=make('button','timeline-span');bar.onclick=event=>{event.stopPropagation();this.end=this.end??this.now();this.inspect(row.id,span.start,span.id);};view.bars.set(span.id,bar);view.track.append(bar);}
-        bar.className='timeline-span state-'+span.kind+(span.end===null?' ongoing':'');
-        bar.style.left=((left-start)/this.window*100)+'%';bar.style.width=Math.max(.3,(right-left)/this.window*100)+'%';
-        const description=`${row.name}: ${span.label}, ${duration((span.end??now)-span.start)}. ${span.details.join('. ')}`;
-        bar.title=description;bar.setAttribute('aria-label',description);bar.textContent=(right-left)/this.window>.14?span.label:'';
-      }
-      for(const [id,bar] of view.bars)if(!visible.has(id)){bar.remove();view.bars.delete(id);}
-      let cursor=view.track.querySelector<HTMLElement>('.timeline-cursor');
-      if(this.selected?.at!=null&&this.selected.at>=start&&this.selected.at<=end){if(!cursor){cursor=make('i','timeline-cursor');view.track.append(cursor);}cursor.style.left=((this.selected.at-start)/this.window*100)+'%';}else cursor?.remove();
+  replace(snapshot?:TraceSnapshot){if(!snapshot||snapshot.version!==2)return;if(this.runId!==snapshot.runId){this.expanded.clear();this.selected=null;this.end=null;}
+    this.runId=snapshot.runId;this.revision=snapshot.revision;this.offset=snapshot.at-Date.now();this.frozen=snapshot.at;this.dropped=snapshot.dropped;
+    this.agents=new Map(snapshot.agents.map(a=>[a.id,a]));this.turns=new Map(snapshot.turns.map(t=>[t.id,t]));this.spans=new Map(snapshot.spans.map(s=>[s.id,s]));this.schedule();}
+  update(delta:TraceDelta){if(delta.runId!==this.runId||delta.revision<=this.revision)return;this.revision=delta.revision;this.offset=delta.at-Date.now();this.frozen=delta.at;this.dropped=delta.dropped;
+    for(const a of delta.agents)this.agents.set(a.id,a);for(const t of delta.turns)this.turns.set(t.id,t);for(const s of delta.spans)this.spans.set(s.id,s);for(const id of delta.removed)this.spans.delete(id);for(const id of delta.removedAgents||[])this.agents.delete(id);for(const id of delta.removedTurns||[])this.turns.delete(id);this.schedule();}
+  setOnline(value:boolean){if(this.online&&!value)this.frozen=this.now();this.online=value;this.schedule();}
+  now(){return this.online?Date.now()+this.offset:this.frozen;}
+  show(){this.visible=true;this.panel.hidden=false;this.schedule();}
+  hide(){this.visible=false;this.panel.hidden=true;}
+  private schedule(){if(!this.visible||this.scheduled)return;this.scheduled=true;requestAnimationFrame(()=>{this.scheduled=false;this.render();});}
+  private bounds(){const now=this.now(),end=this.end??now;const first=Math.min(...[...this.spans.values()].map(s=>s.start),... [...this.turns.values()].map(t=>t.start),now);const width=this.full?Math.max(1000,end-first):this.window;return {start:end-width,end,width,now};}
+  private pan(f:number){const b=this.bounds();this.full=false;this.window=b.width;this.range.value='';this.end=Math.min(this.now(),b.end+f*b.width);this.schedule();}
+  private zoom(f:number,at:number){const b=this.bounds(),anchor=b.start+b.width*at;this.full=false;this.window=Math.max(1000,Math.min(86400000,b.width*f));this.end=Math.min(this.now(),anchor+this.window*(1-at));this.range.value=String(this.window);this.schedule();}
+  private visibleSpans(spans:TraceSpan[]){const {start,end,now}=this.bounds();return spans.filter(s=>s.start<=end&&(s.end??now)>=start);}
+  private tick(){
+    const b=this.bounds();this.chart.style.setProperty('--trace-start',String(b.start));this.chart.style.setProperty('--trace-now',String(b.now));this.chart.style.setProperty('--trace-scale',(100/b.width).toFixed(12)+'%');
+    this.status.textContent=!this.online?'Disconnected · paused':this.end===null?'Live':'History · '+clock(b.end);this.status.classList.toggle('online',this.online&&this.end===null);this.live.classList.toggle('active',this.end===null);this.live.setAttribute('aria-pressed',String(this.end===null));
+    [...this.axis.lastElementChild!.children].forEach((node,i)=>node.textContent=i===4&&this.end===null?'NOW':clock(b.start+b.width*i/4));
+    const all=[...this.spans.values()],open=all.filter(s=>s.end===null),active=new Set(open.map(s=>s.agentId)),errors=all.filter(s=>s.status==='error').length;
+    const turns=[...this.turns.values()],running=open.length>0||turns.some(t=>t.end===null&&t.status==='inProgress');const end=running?b.now:Math.max(...turns.map(t=>t.end||t.start),...all.map(s=>s.end||s.start),b.start);
+    const start=Math.min(...turns.map(t=>t.start),...all.map(s=>s.start),end);
+    this.summary.textContent=`${running?'Running':turns.length?'Completed / idle':'Ready'} · ${duration(end-start)} · ${this.agents.size} agent${this.agents.size===1?'':'s'} · ${active.size} active · ${toolCount(all)} observed tools · ${errors} errors · Model calls —`;
+    this.summary.title='Counts cover retained observations. Codex does not expose complete model-call telemetry.';
+    for(const [id,v] of this.views){const current=open.filter(s=>s.agentId===id),latest=current.at(-1);v.status.textContent=current.length?`${current.length>1?current.length+' concurrent · ':''}${this.label(latest!)} · ${duration(b.now-latest!.start)}`:this.agents.get(id)?.status||'Unknown';
+      for(const [spanId,row] of v.rows){const s=this.spans.get(spanId);if(s?.end===null)row.querySelector('.trace-duration')!.textContent=duration(elapsed(s,b.now));}
     }
-    for(const [id,view] of this.laneViews)if(!keep.has(id)){view.el.remove();this.laneViews.delete(id);}
-    this.renderInspector(now);
+    const selected=this.selected&&this.spans.get(this.selected);const elapsedNode=this.inspector.querySelector('.inspector-duration');if(selected&&elapsedNode)elapsedNode.textContent=duration(elapsed(selected,b.now));
   }
-  private renderInspector(now:number){
-    const row=this.selected?this.rows.get(this.selected.id):undefined;
-    if(!row){this.inspector.dataset.signature='';this.inspector.replaceChildren(make('p','','Select an agent for its current activity, or tap a colored interval to look back in time.'));return;}
-    const at=this.selected!.at??now;
-    const span=this.selected!.at===null?row.spans.at(-1):this.selected!.spanId?row.spans.find(s=>s.id===this.selected!.spanId):row.spans.find(s=>s.start<=at&&(s.end===null?at<=now:at<s.end));
-    const signature=JSON.stringify([row.id,this.selected!.at,this.selected!.spanId,span?.id,span?.end,span?.details]);
-    if(this.inspector.dataset.signature!==signature){
-      this.inspector.dataset.signature=signature;
-      const top=make('div','inspector-heading');top.append(make('h2','',row.name));
-      const chat=make('button','quiet-button','View conversation ↗');chat.onclick=()=>this.onChat(row.id);top.append(chat);
-      this.inspector.replaceChildren(top);
-      if(row.task)this.inspector.append(make('p','inspector-task',row.task));
-      const state=make('div','inspector-state');state.append(make('i','state-'+(span?.kind||'unknown')),make('strong','',span?.label||'No observation at this time'),make('span','inspector-duration'));
-      this.inspector.append(state,make('p','inspector-time'));
-      for(const detail of span?.details||[])this.inspector.append(make('pre','inspector-command',detail));
-      if(span?.sampled)this.inspector.append(make('p','inspector-estimate','Observed on refresh; this boundary may lag the actual change.'));
+  private bars(track:HTMLElement,map:Map<string,HTMLButtonElement>,items:TraceSpan[],summary=false){
+    const spans=this.visibleSpans(items).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));
+    // Allocate genuine overlap lanes. Collapsed density is compressed vertically;
+    // expanded traces give every operation its own row without changing its time.
+    const ends:number[]=[],lane=new Map<string,number>();
+    for(const s of spans){let index=ends.findIndex(t=>t<=s.start);if(index<0)index=ends.length;ends[index]=s.end===s.start?s.start+1:s.end??Infinity;lane.set(s.id,index);}
+    const keep=new Set(spans.map(s=>s.id));
+    for(const s of spans){let bar=map.get(s.id);if(!bar){bar=make('button','trace-bar');bar.dataset.span=s.id;bar.onclick=event=>{event.stopPropagation();this.selected=summary?s.id.slice('overview/'.length):s.id;this.schedule();};map.set(s.id,bar);track.append(bar);}
+      bar.className=`trace-bar state-${color[s.category]} ${s.end===null?'ongoing':''} ${s.status==='error'?'trace-failed':''} ${s.timing==='unavailable'?'trace-untimed':''}`;
+      const height=(summary?34:58)/Math.max(1,ends.length);bar.style.top=(lane.get(s.id)!*height+3)+'px';bar.style.height=Math.max(2,height-2)+'px';this.position(bar,s);
+      bar.title=`${this.label(s)} · ${duration(elapsed(s,this.now()))} · ${s.timing} timing`;bar.setAttribute('aria-label',bar.title);bar.setAttribute('aria-pressed',String(this.selected===s.id));bar.textContent=height>=13?this.label(s):'';
     }
-    const elapsed=this.inspector.querySelector('.inspector-duration');if(elapsed)elapsed.textContent=span?duration((span.end??now)-span.start):'';
-    const time=this.inspector.querySelector('.inspector-time');if(time)time.textContent=span?`${clock(span.start)} → ${span.end===null?'now':clock(span.end)}${this.selected!.at!==null?' · inspected at '+clock(at):''}`:clock(at);
+    for(const [id,bar] of map)if(!keep.has(id)){bar.remove();map.delete(id);}
+  }
+  private label(s:TraceSpan){const names=s.relatedAgentIds.map(id=>this.agents.get(id)?.name||id.slice(-6));return names.length&&['agentSpawn','agentWait','agentMessageSend'].includes(s.kind)?({agentSpawn:'Spawn ',agentWait:'Wait for ',agentMessageSend:'Message '} as Record<string,string>)[s.kind]+names.join(', '):s.label;}
+  private position(bar:HTMLElement,s:TraceSpan){bar.style.left=`calc((${s.start} - var(--trace-start)) * var(--trace-scale))`;bar.style.width=s.end===null?`max(5px, calc((var(--trace-now) - ${s.start}) * var(--trace-scale)))`:`max(5px, calc(${Math.max(0,s.end-s.start)} * var(--trace-scale)))`;}
+  private render(){if(!this.visible)return;
+    const anchorEl=[...this.views.values()].find(v=>v.el.getBoundingClientRect().bottom>this.panel.getBoundingClientRect().top);const anchor=anchorEl?.el.getBoundingClientRect().top;
+    const all=[...this.spans.values()];this.empty.hidden=!!all.length;
+    // The overview uses merged category intervals; per-agent and expanded rows
+    // retain individual span identity and overlap without thousands of summary nodes.
+    const merged:TraceSpan[]=[];for(const category of Object.keys(labels) as Category[]){let last:TraceSpan|undefined;for(const s of this.visibleSpans(all.filter(s=>s.category===category)).sort((a,b)=>a.start-b.start)){if(last&&(last.end??Infinity)>=s.start){last.end=last.end===null||s.end===null?null:Math.max(last.end,s.end);continue;}last={...s,id:'overview/'+s.id,label:labels[category]};merged.push(last);}}
+    this.bars(this.summaryTrack,this.summaryBars,merged,true);
+    const ids=new Set<string>();
+    for(const agent of [...this.agents.values()].sort((a,b)=>Number(!!a.parentId)-Number(!!b.parentId)||a.start-b.start||a.id.localeCompare(b.id))){
+      ids.add(agent.id);let v=this.views.get(agent.id);
+      if(!v){const el=make('section','trace-agent'),head=make('div','trace-agent-head'),label=make('div','trace-agent-label'),name=make('button','timeline-name'),status=make('span','timeline-status'),stats=make('span','trace-counts'),track=make('div','trace-track'),detail=make('div','trace-expanded'),list=make('div','trace-virtual');
+        name.onclick=()=>{this.expanded.has(agent.id)?this.expanded.delete(agent.id):this.expanded.add(agent.id);this.schedule();};label.append(name,status,stats);head.append(label,track);detail.append(list);el.append(head,detail);this.lanes.append(el);
+        v={el,name,status,stats,track,detail,list,bars:new Map(),rows:new Map(),items:[]};this.views.set(agent.id,v);list.onscroll=()=>this.renderRows(v!);
+      }
+      v.name.textContent=(this.expanded.has(agent.id)?'▾ ':'▸ ')+(agent.parentId?'↳ ':'')+agent.name;v.name.title=agent.task||agent.id;v.name.setAttribute('aria-expanded',String(this.expanded.has(agent.id)));
+      const spans=all.filter(s=>s.agentId===agent.id).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));const turns=[...this.turns.values()].filter(t=>t.agentId===agent.id);
+      v.stats.textContent=`${turns.length} turns · ${toolCount(spans)} tools · ${spans.filter(s=>s.status==='error').length} errors · LLM calls —`;v.stats.title='Observed tools in retained history. Model-call count unavailable.';
+      v.el.classList.toggle('has-error',spans.some(s=>s.status==='error'));this.bars(v.track,v.bars,spans);
+      v.detail.hidden=!this.expanded.has(agent.id);
+      const items=this.visibleSpans(spans),oldAnchor=v.items[Math.floor(v.list.scrollTop/46)]?.id,oldOffset=v.list.scrollTop%46;
+      v.items=items;if(oldAnchor){const index=items.findIndex(s=>s.id===oldAnchor);if(index>=0)v.list.scrollTop=index*46+oldOffset;}
+      if(!v.detail.hidden)this.renderRows(v);
+    }
+    for(const [id,v] of this.views)if(!ids.has(id)){v.el.remove();this.views.delete(id);}
+    this.note.textContent=`Native timestamps are exact when supplied. Sampled/unknown placement is marked in span details. Model output is not a model-call count. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
+    this.renderInspector();this.tick();
+    if(anchor!==undefined&&anchorEl?.el.isConnected)this.panel.scrollTop+=anchorEl.el.getBoundingClientRect().top-anchor;
+  }
+  private renderRows(v:AgentView){
+    const height=46,first=Math.max(0,Math.floor(v.list.scrollTop/height)-3),last=Math.min(v.items.length,first+18),keep=new Set<string>();
+    v.list.style.setProperty('--list-height',v.items.length*height+'px');
+    for(let i=first;i<last;i++){const s=v.items[i];keep.add(s.id);let row=v.rows.get(s.id);if(!row){row=make('div','trace-span-row');row.dataset.span=s.id;const label=make('button','trace-operation'),track=make('div','trace-track trace-operation-track'),bar=make('button','trace-bar'),time=make('span','trace-duration');label.onclick=bar.onclick=()=>{this.selected=s.id;this.schedule();};track.append(bar);row.append(label,track,time);v.rows.set(s.id,row);v.list.append(row);}
+      row.style.top=i*height+'px';row.classList.toggle('selected',this.selected===s.id);
+      const label=row.children[0] as HTMLButtonElement;label.textContent=this.label(s);label.title=`${labels[s.category]} · turn ${s.turnId||'unknown'} · ${s.label}`;const turns=[...this.turns.values()].filter(t=>t.agentId===s.agentId).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));const turn=turns.findIndex(t=>t.nativeId===s.turnId);label.dataset.category=(turn>=0?'Turn '+(turn+1)+' · ':'')+labels[s.category];
+      const bar=row.querySelector<HTMLButtonElement>('.trace-bar')!;bar.className=`trace-bar state-${color[s.category]} ${s.status==='error'?'trace-failed':''} ${s.timing==='unavailable'?'trace-untimed':''}`;this.position(bar,s);bar.title=`${this.label(s)} · ${duration(elapsed(s,this.now()))}`;bar.setAttribute('aria-label',bar.title);
+      row.querySelector('.trace-duration')!.textContent=duration(elapsed(s,this.now()));
+    }
+    for(const [id,row] of v.rows)if(!keep.has(id)){row.remove();v.rows.delete(id);}
+  }
+  private renderInspector(){
+    const s=this.selected?this.spans.get(this.selected):null;
+    if(!s){const label=this.selected?'This span is no longer retained.':'Expand an agent to inspect its operations. Select a span to see timing, input, output and relationships.';if(this.inspectSignature!==label){this.inspectSignature=label;this.inspector.replaceChildren(make('p','',label));}return;}
+    const signature=JSON.stringify([s,this.agents.get(s.agentId)?.name,s.relatedAgentIds.map(id=>this.agents.get(id)?.name)]);if(signature===this.inspectSignature)return;this.inspectSignature=signature;
+    const agent=this.agents.get(s.agentId),top=make('div','inspector-heading'),chat=make('button','quiet-button','View conversation ↗');chat.onclick=()=>this.onChat(s.agentId);top.append(make('h2','',this.label(s)),chat);this.inspector.replaceChildren(top);
+    const detail=make('div','inspector-state');detail.append(make('i','state-'+color[s.category]),make('strong','',`${agent?.name||s.agentId} · ${labels[s.category]} · ${s.status}`),make('span','inspector-duration',duration(elapsed(s,this.now()))));this.inspector.append(detail);
+    this.inspector.append(make('p','inspector-time',`${clock(s.start)} → ${s.end===null?'Now':clock(s.end)} · ${s.timing} start / ${s.endTiming||s.timing} end`));
+    if(s.timing!=='native'||s.endTiming&&s.endTiming!=='native')this.inspector.append(make('p','inspector-estimate',s.timing==='unavailable'?'Execution position is unavailable. This marker shows when Structure first saw the completed item.':s.timing==='sampled'?'Observed on refresh; boundaries may lag.':s.timing==='legacy'?'Legacy state interval, recorded before individual spans were available.':'Timing includes observations made by Structure; it is not a measured model request.'));
+    const relations=make('div','trace-relations');for(const id of s.relatedAgentIds){const button=make('button','quiet-button',(s.kind==='agentSpawn'?'Spawned ':s.kind==='agentWait'?'Waiting for ':'Related: ')+(this.agents.get(id)?.name||id.slice(-8)));button.onclick=()=>{this.expanded.add(id);this.schedule();this.views.get(id)?.el.scrollIntoView({block:'nearest'});};relations.append(button);}if(agent?.parentId)relations.append(make('span','',`Parent agent: ${this.agents.get(agent.parentId)?.name||agent.parentId}`));this.inspector.append(relations);
+    for(const [key,value] of Object.entries(s.metadata)){if(value===undefined||value===null||value===''||key==='toolCall')continue;const string=typeof value==='string'?value:JSON.stringify(value);const block=make('div','trace-field');block.append(make('span','eyebrow',key),make('pre','inspector-command',string.slice(0,500)));if(string.length>500){const more=make('details'),summary=make('summary','','More detail (bounded preview)');more.append(summary,make('pre','inspector-command',string));block.append(more);}this.inspector.append(block);}
+    const ids=make('details'),summary=make('summary','','Trace identifiers');ids.append(summary,make('pre','inspector-command',JSON.stringify({span:s.id,agent:s.agentId,turn:s.turnId,parentSpan:s.parentSpanId,kind:s.kind,startedAt:new Date(s.start).toISOString(),endedAt:s.end===null?null:new Date(s.end).toISOString(),nativeDurationMs:s.durationMs},null,2)));this.inspector.append(ids);
+    const siblings=[...this.spans.values()].filter(x=>x.agentId===s.agentId&&x.start<s.start).sort((a,b)=>b.start-a.start);if(siblings[0]){const previous=make('button','quiet-button','← Previous: '+siblings[0].label);previous.onclick=()=>{this.selected=siblings[0].id;this.schedule();};this.inspector.append(previous);}
   }
 }
