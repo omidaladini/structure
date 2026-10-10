@@ -21,6 +21,13 @@ try{
  let revision=1;const send=async spans=>{await page.evaluate(delta=>window.testStream.dispatchEvent(new MessageEvent('trace',{data:JSON.stringify(delta)})),{runId:'main',at:Date.now(),revision:++revision,agents:[],turns:[],spans,removed:[],dropped:0,modelCalls:null});await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));};
  await page.waitForFunction(()=>document.querySelector('.trace-virtual').scrollTop>0);assert((await bottom())<2,'opening an expanded trace did not follow the bottom');assert.deepEqual((await order()).slice(-5),open.map(s=>s.id));
  assert(await page.$eval(list,n=>n.getBoundingClientRect().bottom<=document.querySelector('#activity-panel').getBoundingClientRect().bottom),'page did not follow the expanded trace into view');
+ // Reading below the live list must not pull the whole page back to the list.
+ const pageScroll=await page.$eval('#activity-panel',n=>{n.scrollTop=n.scrollHeight;return n.scrollTop});
+ assert(pageScroll>50,'fixture needs an outer page scrollbar');
+ await send([span('background-arrival',-280500,-280400)]);
+ assert.equal(await page.$eval('#activity-panel',n=>n.scrollTop),pageScroll,'streaming work scrolled the outer page upward');
+ await new Promise(r=>setTimeout(r,5500));
+ assert.equal(await page.$eval('#activity-panel',n=>n.scrollTop),pageScroll,'periodic refresh scrolled the outer page upward');
  const retained=await page.$('.trace-span-row[data-span="open-1"]');
  await send([{...open[2],end:now-200,status:'completed'}]);assert.deepEqual((await order()).slice(-5),['open-2','open-0','open-1','open-3','open-4']);assert(await retained.evaluate(n=>n.isConnected),'resort recreated an existing row');assert((await page.evaluate(()=>window.motions)).includes('open-2'),'finishing a concurrent operation did not animate its move');
  // A very old start finishing now belongs after earlier completions, before all open spans.
@@ -33,7 +40,11 @@ try{
  await send([span('earlier-finish',-288000,-286000)]);const after=await page.$eval(list,(n,id)=>{const row=n.querySelector(`[data-span="${id}"]`);return{offset:parseFloat(row.style.top)-n.scrollTop,gap:n.scrollHeight-n.clientHeight-n.scrollTop}},anchor.id);assert.equal(after.offset,anchor.offset,'history anchor jumped on reordered update');assert(after.gap>50,'update forced the reader back to live');
  await page.click('.monitor-toolbar .quiet-button[title]');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent==='Live · following');assert((await bottom())<2,'Live did not restore following');
  await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);await page.evaluate(()=>window.motions=[]);await send([{...open[4],end:now-50,status:'completed'}]);assert.equal(await page.evaluate(()=>window.motions.length),0,'reduced-motion preference was ignored');
- // Inspection pauses the scroll, while the common time axis still advances.
+ // Inspection freezes the time window and reveals details without undoing its scroll.
  await page.click('.trace-span-row[data-span="newest-open"] .trace-operation');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent.includes('History'));assert.match(await page.$eval('.inspector-heading',n=>n.textContent),/newest-open/);
- assert.deepEqual(errors,[]);console.log('PASS live trace: completion order, five concurrent spans, animated identity-preserving reorder, live scroll, manual pause/anchor, resume, and reduced motion');
+ const inspectorPosition=await page.$eval('.activity-inspector',n=>({top:n.getBoundingClientRect().top,panelTop:document.querySelector('#activity-panel').getBoundingClientRect().top,scroll:document.querySelector('#activity-panel').scrollTop,maxScroll:document.querySelector('#activity-panel').scrollHeight-document.querySelector('#activity-panel').clientHeight}));
+ assert(inspectorPosition.top>=inspectorPosition.panelTop&&(inspectorPosition.top<200||Math.abs(inspectorPosition.scroll-inspectorPosition.maxScroll)<2),'render anchor undid inspector navigation: '+JSON.stringify(inspectorPosition));
+ await send([span('arrives-during-inspection',-5,null)]);
+ assert.equal(await page.$eval('#activity-panel',n=>n.scrollTop),inspectorPosition.scroll,'streaming update moved the inspector reader');
+ assert.deepEqual(errors,[]);console.log('PASS live trace: completion order, five concurrent spans, animated identity-preserving reorder, live scroll, outer page stability across events/timer refresh, inspector navigation, manual pause/anchor, resume, and reduced motion');
 }finally{await browser.close();}

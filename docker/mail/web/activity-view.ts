@@ -153,7 +153,7 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
     bar.style.left=hit;bar.style.width=`max(10px, calc(${right} - ${left}))`;ink.style.left=`calc(${left} - ${hit})`;ink.style.width=`max(1px, calc(${right} - ${left}))`;bar.style.setProperty('--bar-color',`var(--activity-${color[s.category]})`);bar.classList.toggle('point-event',s.end===s.start);
   }
   private render(){if(!this.visible)return;
-    let followPage=this.followRequested;this.followRequested=false;
+    const explicitFollow=this.followRequested;let followPage=explicitFollow;this.followRequested=false;
     const anchorEl=[...this.views.values()].find(v=>v.el.getBoundingClientRect().bottom>this.panel.getBoundingClientRect().top);const anchor=anchorEl?.el.getBoundingClientRect().top;
     const all=[...this.spans.values()];this.empty.hidden=!!all.length;
     const ids=new Set<string>();
@@ -185,14 +185,22 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
     for(const [id,v] of this.views)if(!ids.has(id)){v.el.remove();this.views.delete(id);}
     this.note.textContent=`The minimap covers the full session; empty areas have no recorded spans${this.dropped?' and hatched history has no retained detail':''}. Completed operations sort by finish time; ongoing operations stay at the bottom, newest last. Live follows new work; scroll up or select a span to pause. Native timestamps are exact when supplied. Sampled/unknown placement is marked in span details. Model waits and generation use local runtime telemetry where available. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
     this.renderInspector();this.tick();
-    if(this.inspectRequested){this.inspectRequested=false;if(innerWidth<1200)this.inspector.scrollIntoView({block:'start'});}
-    if(this.follows()&&followPage){
+    if(this.inspectRequested&&innerWidth<1200){
+      // Explicit inspection owns this scroll. Applying the pre-render anchor
+      // afterwards would immediately undo the navigation.
+      this.inspectRequested=false;this.inspector.scrollIntoView({block:'start'});
+      this.scrollPositions.set(this.panel,this.panel.scrollTop);
+    }else if(this.follows()&&followPage){
       // Follow the last expanded trace, keeping the inspector out of the scroll
       // target. Each expanded agent independently follows its own open work.
       const target=[...this.views.values()].filter(v=>!v.detail.hidden).at(-1)?.list||this.lanes;
       const bottom=target.getBoundingClientRect().bottom-this.panel.getBoundingClientRect().top;
-      this.scrollTo(this.panel,this.panel.scrollTop+bottom-this.panel.clientHeight+24);
+      const top=this.panel.scrollTop+bottom-this.panel.clientHeight+24;
+      // New events may advance the page, but must not pull a reader back up
+      // from below the list. Only an explicit Live/expand action may do that.
+      this.scrollTo(this.panel,explicitFollow?top:Math.max(this.panel.scrollTop,top));
     }else if(anchor!==undefined&&anchorEl?.el.isConnected)this.scrollTo(this.panel,this.panel.scrollTop+anchorEl.el.getBoundingClientRect().top-anchor);
+    this.inspectRequested=false;
   }
   private renderRows(v:AgentView,positions=new Map<string,number>()){
     const height=ROW_HEIGHT,first=Math.max(0,Math.floor(v.list.scrollTop/height)-3),last=Math.min(v.entries.length,first+18),keep=new Set<string>();
