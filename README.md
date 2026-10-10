@@ -207,7 +207,10 @@ processes. Uncertain sends are not replayed automatically; the UI keeps the draf
 and offers delivery checking. The native TUI owns conversation navigation; selecting
 another root is reflected when work starts there. Browser sub-agent views are read-only.
 Leaving All closes its Claude and OpenCode panes; the persistent Codex engine continues.
-This is a text-chat preview, not a replacement for every native TUI interaction.
+
+The chat supports pictures: use the plus button, paste, or drop up to four PNG, JPEG, WebP or GIF images (10 MiB each). Codex image results appear inline and open at full size when selected. Attachments use the same authenticated workspace and conversation.
+
+This is a chat preview, not a replacement for every native TUI interaction.
 
 ## Usage
 

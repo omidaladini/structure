@@ -4,6 +4,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
+import { MAX_IMAGE_BYTES } from './web/images.js';
 import { body, json } from './web/io.js';
 import { LegacyTrace, sseFrames, eventFrame, encodeEvent } from './web/legacy-trace.js';
 
@@ -75,17 +76,17 @@ const server = http.createServer(async (req, res) => {
     if (google ? !googleAuthenticated : !authenticated(req)) { json(res, 401, { error: google ? 'Your Google sign-in could not be verified. Refresh to sign in again.' : 'Open the workspace sign-in link to connect' }); return; }
     if (google && path === '/codex/api/login' && req.method === 'POST') { json(res,200,{ok:true}); return; }
     const operation = path.slice('/codex/api'.length);
-    if (!(req.method === 'GET' && ['/state', '/events'].includes(operation)) &&
-        !(req.method === 'POST' && ['/send', '/interrupt', '/answer', '/history', '/agent'].includes(operation))) {
+    if (!(req.method === 'GET' && (['/state', '/events'].includes(operation)||/^\/images\/[a-f0-9]{64}$/.test(operation))) &&
+        !(req.method === 'POST' && ['/send', '/interrupt', '/answer', '/history', '/agent', '/images'].includes(operation))) {
       json(res, 404, { error: 'Not found' }); return;
     }
-    const data = req.method === 'POST' ? JSON.stringify(await body(req)) : undefined;
+    const data = req.method === 'POST' ? JSON.stringify(await body(req,operation==='/images'?Math.ceil(MAX_IMAGE_BYTES/3)*4+1024:65536)) : undefined;
     const streaming = operation === '/events';
     if (streaming && streams >= 32) { json(res, 429, { error: 'Too many connections' }); return; }
     if (streaming) { streams++; res.once('close', () => streams--); }
     const upstream = http.request({ socketPath, method: req.method, path: operation, headers: { 'content-type': 'application/json' } }, incoming => {
       res.writeHead(incoming.statusCode || 502, {
-        'content-type': streaming && incoming.statusCode === 200 ? 'text/event-stream' : 'application/json',
+        'content-type': streaming && incoming.statusCode === 200 ? 'text/event-stream' : operation.startsWith('/images/')&&incoming.statusCode===200?String(incoming.headers['content-type']||'application/octet-stream'):'application/json',
         'cache-control': 'no-store', 'x-accel-buffering': 'no',
       });
       incoming.on('error', () => res.destroy());

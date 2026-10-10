@@ -1,3 +1,4 @@
+import {ImageComposer,renderImages,imageIds} from './images.js';
 import { ActivityView } from './activity-view.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -8,6 +9,7 @@ let threads = new Map<string, Thread>();
 let mainId: string | null = null, selected: string | null = null;
 let cursors: Record<string, string | null> = {};
 let requests = new Map<string, any>();
+let imageSupport = false;
 let online = false, following = true, scheduled = false, sending = false;
 let stream: EventSource | undefined;
 let authCheck = false;
@@ -22,6 +24,7 @@ function showMonitor(open:boolean) {
 $('open-activity').onclick=()=>showMonitor(true);
 let pending: any;
 try { pending = JSON.parse(sessionStorage.getItem('structure-codex-pending') || 'null'); input.value = sessionStorage.getItem('structure-codex-draft') || ''; } catch {}
+const imageComposer=new ImageComposer(api,schedule,text=>notice(text));
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
 function savePending(value: any) { pending = value; try { value ? sessionStorage.setItem('structure-codex-pending', JSON.stringify(value)) : sessionStorage.removeItem('structure-codex-pending'); } catch {} }
 async function api(path: string, data?: any) {
@@ -95,20 +98,23 @@ function activity(item: Item) {
   else detail = JSON.stringify(item.result || item.contentItems || item.prompt || item.arguments || item, null, 2);
   return { label, detail };
 }
+function followImage(){if(following&&!monitor.visible)scroller.scrollTop=scroller.scrollHeight;}
 function renderItem(item: Item, parent: HTMLElement, key: string) {
   let el = itemViews.get(key);
-  const conversational = ['userMessage', 'agentMessage', 'plan'].includes(item.type);
+  const conversational = ['userMessage', 'agentMessage', 'plan', 'imageGeneration', 'imageView'].includes(item.type);
   if (!el) {
     if (conversational) el = element('article', 'message ' + (item.type === 'userMessage' ? 'user' : 'assistant'));
-    else { el = element('details','activity'); el.append(element('summary'),element('pre')); }
+    else { el=element('div','tool-item');const details=element('details','activity');details.append(element('summary'),element('pre'));el.append(details); }
     el.dataset.id = item.id; itemViews.set(key, el);
   }
   if (item.type === 'userMessage') {
-    const text = (item.content || []).map((part: any) => part.type === 'text' ? part.text : part.type === 'image' || part.type === 'localImage' ? '[Image attached in Codex]' : `[${part.type}]`).join('\n');
-    if (el.textContent !== text) el.textContent = text;
+    const text = (item.content || []).map((part: any) => part.type === 'text' ? part.text : part.type === 'image' || part.type === 'localImage' ? (imageIds(part).length?'':'[Image unavailable]') : `[${part.type}]`).join('\n');
+    let body=el.querySelector<HTMLElement>('.user-text');if(!body){body=element('div','user-text');el.append(body);}if(body.textContent!==text)body.textContent=text;
+    renderImages(el,imageIds(item),'Attached image',followImage);
   } else if (conversational) {
     el.dataset.author = item.type === 'plan' ? 'PLAN' : agentName(threadView()).toUpperCase();
-    markdown(el, item.text || '');
+    markdown(el, item.text || (item.type==='imageGeneration'?((item.failure?'Image generation did not complete.':'')|| (item.status==='inProgress'?'Creating an image…':'')):''));
+    renderImages(el,imageIds(item),'Image from Codex',followImage);
   }
   else {
     const { label, detail } = activity(item);
@@ -133,6 +139,7 @@ function renderItem(item: Item, parent: HTMLElement, key: string) {
       }
     }
     const pre = el.querySelector('pre')!; if (pre.textContent !== detail) pre.textContent = detail;
+    renderImages(el,imageIds(item),'Image from Codex',followImage);
   }
   if (el.parentElement !== parent) parent.append(el);
 }
@@ -180,9 +187,10 @@ function render() {
   $('readonly').hidden = !readonly; $('compose').hidden = readonly;
   $('composer-label').textContent = active ? 'Send a follow-up to the current turn' : 'One conversation. Wherever you are.';
   $('stop').hidden = !active || readonly;
-  $<HTMLButtonElement>('send').disabled = !online || sending || !!pending || !input.value.trim();
+  $<HTMLButtonElement>('send').disabled = !online || sending || !!pending || imageComposer.uploading || (!imageSupport&&imageComposer.ids.length>0) || (!input.value.trim()&&!imageComposer.ids.length);
   $<HTMLButtonElement>('stop').disabled = !online || sending;
   $('pending-actions').hidden = !pending || sending;
+  imageComposer.update(online&&imageSupport,sending||!!pending);
   renderQuestions(); renderAgents();
   if (following) scroller.scrollTop = scroller.scrollHeight;
   $('jump').hidden = following || monitor.visible;
@@ -267,6 +275,7 @@ function connect() {
   };
   const on = (type: string, fn: (data: any)=>void) => stream!.addEventListener(type,event => { fn(JSON.parse((event as MessageEvent).data)); schedule(); });
   on('snapshot',data => {
+    imageSupport=data.capabilities?.images===true;
     monitor.replace(data.trace);
     mainId = data.mainId; threads = new Map(data.threads.map((t:Thread)=>[t.id,t])); cursors = data.cursors; requests = new Map(data.requests.map((r:any)=>[r.id,r]));
     if (selected && !threads.has(selected)) selected = null;
@@ -290,16 +299,16 @@ async function submitPending() {
   sending = true; schedule(); notice('Sending…');
   try {
     const result = await api('send',pending);
-    if (result.status === 'accepted') { if (input.value === pending.text) input.value = ''; savePending(null); saveDraft(); notice(); following = true; }
+    if (result.status === 'accepted') { imageComposer.clear(pending.images||[]); if (input.value === pending.text) input.value = ''; savePending(null); saveDraft(); notice(); following = true; }
     else if (result.status === 'rejected') { savePending(null); notice(result.error || 'Codex could not accept that message. You can edit and send it again.'); }
     else notice('Delivery is uncertain. Check the conversation or terminal before sending this instruction again.');
-  } catch(e) { notice('Could not confirm delivery. Your text is saved; use Check delivery when connected.'); }
+  } catch(e) { notice('Could not confirm delivery. Your message and attachments are saved; use Check delivery when connected.'); }
   finally { sending = false; resize(); schedule(); }
 }
 $('compose').onsubmit = event => {
   event.preventDefault();
-  if (!online || sending || pending || !input.value.trim()) return;
-  savePending({ id:crypto.randomUUID(), text:input.value.trim(), threadId:mainId, expectedTurnId:activeTurn(threads.get(mainId || ''))?.id || null });
+  if (!online || sending || pending || imageComposer.uploading || (!imageSupport&&imageComposer.ids.length>0) || (!input.value.trim()&&!imageComposer.ids.length)) return;
+  savePending({ id:crypto.randomUUID(), text:input.value.trim(), ...(imageComposer.ids.length?{images:imageComposer.ids}:{}), threadId:mainId, expectedTurnId:activeTurn(threads.get(mainId || ''))?.id || null });
   input.value = pending.text; void submitPending();
 };
 $('check-delivery').onclick = () => void submitPending();

@@ -14,13 +14,13 @@ export async function atomic(file: string, data: unknown) {
   const directory = await open(dirname(file), 'r');
   try { await directory.sync(); } finally { await directory.close(); }
 }
-export async function body(req: http.IncomingMessage) {
+export async function body(req: http.IncomingMessage, limit = 65536) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
-    if (size > 65536) throw new Error('Message too large');
+    if (size > limit) throw new Error('Message too large');
     chunks.push(bytes);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');

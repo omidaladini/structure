@@ -4,17 +4,20 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { CodexRpc } from './web/rpc.js';
-import { activeTurn, applyEvent, bounded, MAX_TURNS, type Thread } from './web/state.js';
+import { activeTurn, applyEvent, bounded as bound, MAX_TURNS, type Thread } from './web/state.js';
 import { atomic, jsonFile, body, json } from './web/io.js';
 import { TraceJournal } from './web/execution-trace.js';
 import { RuntimeModelReader } from './web/runtime-model.js';
 import { agentActivity } from './web/state.js';
+import { Images, MAX_IMAGE_BYTES } from './web/images.js';
 import { SendLedger } from './web/ledger.js';
 import { configure, mailboxHookCommand } from './config.js';
 import { context, rpc as mail, sleep } from './common.js';
 
 const home = process.env.CODEX_HOME || '/home/dev/.codex';
 const stateDir = join(home, 'structure-web');
+const images = new Images(join(stateDir,'images'));
+const bounded=(value:any)=>bound(images.project(value));
 const sessionOwner = process.env.STRUCTURE_CODEX_OWNER_PID;
 let ownerShutdown: (() => void) | undefined;
 // Also guard initialization (including mailbox registration waits).
@@ -100,7 +103,7 @@ function emit(type: string, data: unknown) {
   }
 }
 function snapshot() {
-  return { app, ready, mainId, trace: activityJournal.snapshot(Date.now()), threads: [...threads.values()].filter(t => relevant(t.id)), cursors: Object.fromEntries(cursors), requests: [...requests.values()].filter(r => relevant(r.params.threadId)) };
+  return { app, ready, mainId, capabilities:{images:true}, trace: activityJournal.snapshot(Date.now()), threads: [...threads.values()].filter(t => relevant(t.id)), cursors: Object.fromEntries(cursors), requests: [...requests.values()].filter(r => relevant(r.params.threadId)) };
 }
 function observeActivity(thread: Thread, sampled = false) {
   if (stopping) return;
@@ -156,7 +159,7 @@ function reportState() {
   }, 30);
 }
 rpc.on('event', (m: any) => {
-  const p = m.params || {};
+  const p = images.project(m.params || {});
   if (m.id !== undefined) {
     const id = String(m.id);
     requests.set(id, { id, nativeId: m.id, method: m.method, params: bounded(p) });
@@ -300,8 +303,12 @@ const server = http.createServer(async (req, res) => {
       subscribers.add(res); res.on('close', () => subscribers.delete(res)); return;
     }
     if (req.method === 'GET' && url.pathname === '/state') { json(res, 200, snapshot()); return; }
+    if (req.method === 'GET' && url.pathname.startsWith('/images/')) {
+      const image=await images.read(url.pathname.slice('/images/'.length));res.writeHead(200,{'content-type':image.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(image.bytes);return;
+    }
     if (req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return; }
-    const input = await body(req);
+    const input = await body(req,url.pathname==='/images'?Math.ceil(MAX_IMAGE_BYTES/3)*4+1024:65536);
+    if(url.pathname==='/images'){const saved=await images.upload(input.data);json(res,200,{id:saved.id});return;}
     const result = await exclusive(async () => {
       if (!ready) throw new Error('Codex is reconnecting');
       if (url.pathname === '/prepare-attach') {
@@ -315,8 +322,9 @@ const server = http.createServer(async (req, res) => {
         return { ready: true };
       }
       if (url.pathname === '/send') {
-        if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32_000) throw new Error('Write a message of up to 32,000 characters');
-        return ledger.run(input.id, { text: input.text, threadId: input.threadId, expectedTurnId: input.expectedTurnId || null }, async () => {
+        if (typeof input.text !== 'string' || (!input.text.trim() && !input.images?.length) || input.text.length > 32_000) throw new Error('Write a message of up to 32,000 characters');
+        return ledger.run(input.id, { text: input.text, threadId: input.threadId, expectedTurnId: input.expectedTurnId || null, ...(input.images?.length?{images:input.images}:{}) }, async () => {
+          const attached=await images.inputs(input.images);
           if (input.threadId !== mainId) throw new Error('The terminal changed conversations. Review the current chat before sending.');
           if (!mainId) {
             const result = await rpc.call('thread/start', { cwd: process.cwd(), approvalPolicy: 'never', sandbox: 'danger-full-access', config: { bypass_hook_trust: true } });
@@ -324,7 +332,7 @@ const server = http.createServer(async (req, res) => {
           }
           const turn = activeTurn(threads.get(mainId!));
           if ((input.expectedTurnId || null) !== (turn?.id || null)) throw new Error('Codex changed state. Review the latest messages and send again.');
-          const args = { threadId: mainId, clientUserMessageId: input.id, input: [{ type: 'text', text: input.text, text_elements: [] }] };
+          const args = { threadId: mainId, clientUserMessageId: input.id, input: [...(input.text.trim()?[{ type: 'text', text: input.text, text_elements: [] }]:[]),...attached] };
           return turn ? rpc.call('turn/steer', { ...args, expectedTurnId: turn.id }) : rpc.call('turn/start', { ...args, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
         });
       }
@@ -432,6 +440,7 @@ async function shutdown(code = 0) {
   activityJournal.close(Date.now()); await saveActivity();
   for (const res of subscribers) res.end();
   server.close(); rpc.close(); child.kill('SIGTERM');
+  await images.flush();
   await Promise.race([new Promise(r => child.once('exit', r)), sleep(2500)]);
   child.kill('SIGKILL');
   if (mailContext) await mail(mailContext, 'unregister_agent').catch(() => {});
