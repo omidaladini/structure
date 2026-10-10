@@ -15,10 +15,10 @@ test('finish before start reconciles without reopening; missing timing is not fa
  j.reconcile({id:'main',turns:[{id:'old',status:'completed',items:[{id:'oldtool',type:'commandExecution',command:'true',status:'completed',durationMs:600}]}]},3000);
  const old=j.snapshot(3000).spans.find(s=>s.id.endsWith('oldtool'))!;assert.equal(old.start,old.end);assert.equal(old.timing,'unavailable');assert.equal(old.durationMs,600);
 });
-test('live model output remains open without status; it is not counted as model calls',()=>{
+test('reasoning output is an observation point, not an open inference call',()=>{
  const j=setup();j.ingest('item/started',{threadId:'main',turnId:'t',startedAtMs:1100,item:{id:'reason',type:'reasoning',summary:[]}},1100);
  j.reconcile({id:'main',turns:[{id:'t',status:'inProgress',items:[{id:'reason',type:'reasoning',summary:['Check parser invariants']}]}]},1200);
- const span=j.snapshot(1300).spans[0];assert.equal(span.end,null);assert.equal(span.label,'Check parser invariants');assert.equal(span.kind,'reasoningOutput');
+ const span=j.snapshot(1300).spans[0];assert.equal(span.end,span.start);assert.equal(span.evidence?.shape,'point');assert.equal(span.label,'Check parser invariants');assert.equal(span.kind,'reasoningOutput');
 });
 test('turn end closes incomplete work and retains error context; late turn start cannot reopen',()=>{
  const j=setup();start(j,'a',1100);j.ingest('turn/completed',{threadId:'main',turn:{id:'t',status:'failed',items:[],completedAt:2,error:{message:'Provider lost'}}},2000);j.ingest('turn/started',{threadId:'main',turn:{id:'t',status:'inProgress',items:[]}},2100);
@@ -41,7 +41,7 @@ test('crash recovery closes open spans at last save and creates a separate conti
  const s=restored.snapshot(4500).spans.filter(s=>s.kind==='shellCommand');assert.equal(s.length,2);assert.equal(s[0].end,2000);assert.equal(s[1].start,4000);assert.equal(s[1].end,null);assert.equal(s[0].metadata.operationId,s[1].metadata.operationId);
 });
 test('bounded retention emits removals and preserves labelled legacy history',()=>{
- const j=setup();for(let i=0;i<TRACE_LIMIT+10;i++)finish(j,String(i),1200+i,{durationMs:1});const snapshot=j.snapshot(12000);assert.equal(snapshot.spans.length,TRACE_LIMIT);assert.equal(snapshot.dropped,10);assert.equal(j.drain(12000)?.removed.length,10);assert.equal(j.drain(12000),null);
+ const j=setup();for(let i=0;i<TRACE_LIMIT+10;i++)finish(j,String(i),1200+i,{durationMs:1});const snapshot=j.snapshot(12000);assert(snapshot.spans.length>0&&snapshot.spans.length<=TRACE_LIMIT);assert(snapshot.spans.reduce((n,s)=>n+JSON.stringify(s).length,0)<=6_000_000);assert.equal(snapshot.dropped,TRACE_LIMIT+10-snapshot.spans.length);assert.equal(j.drain(12000)?.removed.length,snapshot.dropped);assert.equal(j.drain(12000),null);
  const legacy=new TraceJournal({version:1,at:2000,rows:[{id:'main',parentId:null,name:'Codex',task:'',observedAt:2000,spans:[{id:'legacy',kind:'model',label:'Model working',start:1000,end:null,details:[]}]}]});legacy.select('main');assert.equal(legacy.snapshot(3000).spans[0].timing,'legacy');assert.equal(legacy.snapshot(90000000).spans.length,0);
 });
 test('passive failed-item refresh preserves exact native completion',()=>{
@@ -57,7 +57,7 @@ test('hooks and user requests have identity and close without affecting call cou
  j.reconcile(t,1400,[]);request=j.snapshot(1400).spans.find(s=>s.kind==='userInput')!;assert.equal(request.end,1400);
  j.ingest('hook/started',{threadId:'main',turnId:'t',run:{id:'hook',eventName:'Stop',startedAt:1,status:'running'}},1400);
  j.ingest('hook/completed',{threadId:'main',turnId:'t',run:{id:'hook',eventName:'Stop',startedAt:1,completedAt:1,durationMs:100,status:'blocked',entries:['Mailbox pending']}},1510);
- const hook=j.snapshot(1600).spans.find(s=>s.kind==='hook')!;assert.equal(hook.status,'completed');assert.equal(hook.category,'waiting');assert.equal(hook.durationMs,100);assert.equal(hook.start,1000);assert.equal(hook.end,1000);assert(!hook.metadata.toolCall);
+ const hook=j.snapshot(1600).spans.find(s=>s.kind==='hook')!;assert.equal(hook.status,'completed');assert.equal(hook.category,'tool');assert.equal(hook.durationMs,100);assert.equal(hook.start,1000);assert.equal(hook.end,1100);assert.equal(hook.evidence?.quality,'inferred');assert(!hook.metadata.toolCall);
  j.close(2000);assert(j.snapshot(2100).spans.every(s=>s.end!==null));assert(j.snapshot(2100).turns.every(t=>t.end!==null));
 });
 test('deltas are idempotent upserts, retain zero-duration items, and scope agents to one run',()=>{

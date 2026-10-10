@@ -1,3 +1,4 @@
+import {evidence, normalizeSpan, type ExecutionState, type TimingEvidence} from './trace-semantics.js';
 import type { Thread, Item } from './state.js';
 export type Category = 'llm' | 'tool' | 'agent' | 'user' | 'waiting' | 'error' | 'unknown';
 export type Timing = 'native' | 'observed' | 'sampled' | 'unavailable' | 'legacy';
@@ -6,10 +7,11 @@ export type TraceSpan = {
   id:string; agentId:string; turnId:string|null; parentSpanId:string|null;
   category:Category; kind:string; label:string; start:number; end:number|null;
   status:SpanStatus; timing:Timing; endTiming?:Timing; durationMs?:number;
+  executionState?:ExecutionState; evidence?:TimingEvidence;
   relatedAgentIds:string[]; metadata:Record<string,any>;
 };
 export type TraceAgent = {id:string; parentId:string|null; name:string; task:string; start:number; status:string; observedAt:number};
-export type TraceTurn = {id:string; agentId:string; nativeId:string; start:number; end:number|null; status:string; timing:Timing};
+export type TraceTurn = {id:string; agentId:string; nativeId:string; start:number; end:number|null; status:string; timing:Timing; endTiming?:Timing; resolutionMs?:number};
 export type TraceSnapshot = {version:2; runId:string|null; at:number; revision:number; agents:TraceAgent[]; turns:TraceTurn[]; spans:TraceSpan[]; dropped:number; modelCalls:number|null};
 export type TraceDelta = Omit<TraceSnapshot,'version'> & {removed:string[]; removedAgents?:string[]; removedTurns?:string[]};
 const DAY=86400_000;
@@ -55,6 +57,7 @@ export class TraceJournal {
   runId:string|null=null; revision=0; dropped=0; at=0;
   private dirtyAgents=new Set<string>();private dirtyTurns=new Set<string>();private dirtySpans=new Set<string>();private removed=new Set<string>();
   private continuations=new Map<string,string>();
+  private outputObservations=new Map<string,{first:number;last:number;count:number;streaming:boolean}>();
   private removedAgents=new Set<string>();private removedTurns=new Set<string>();
   private evicted=new Set<string>();
   constructor(saved?:any) {
@@ -62,7 +65,7 @@ export class TraceJournal {
       this.runId=saved.runId;this.revision=saved.revision||0;this.at=saved.at||0;this.dropped=saved.dropped||0;
       for(const a of saved.agents||[])this.agents.set(a.id,a);
       for(const t of saved.turns||[])this.turns.set(t.id,{...t,end:t.end??saved.at,status:t.end===null?'unknown':t.status});
-      for(const s of saved.spans||[])this.spans.set(s.id,s.end===null?{...s,end:Math.max(s.start,saved.at),status:'unknown',endTiming:'observed',metadata:{...s.metadata,gap:'Recording stopped before completion'}}:s);
+      for(const raw of saved.spans||[]){const s=normalizeSpan(raw.kind==='toolDispatch'?{...raw,kind:'runtimeWait',category:'unknown',label:'Unattributed runtime interval',evidence:undefined}:raw);this.spans.set(s.id,s.end===null?{...s,end:Math.max(s.start,saved.at),status:'unknown',endTiming:'observed',evidence:{...evidence(s),quality:'inferred',endBoundary:'Recording stopped; completion unobserved'},metadata:{...s.metadata,gap:'Recording stopped before completion'}}:s);}
     } else if(saved?.version===1){
       this.at=saved.at||0;
       for(const r of saved.rows||[]){
@@ -83,13 +86,20 @@ export class TraceJournal {
       if(next.parentId!==old?.parentId){for(const agent of this.agents.values())if(this.relevant(agent.id))this.dirtyAgents.add(agent.id);for(const span of this.spans.values())if(this.relevant(span.agentId))this.dirtySpans.add(span.id);for(const turn of this.turns.values())if(this.relevant(turn.agentId))this.dirtyTurns.add(turn.id);}
     }
   }
-  private span(value:TraceSpan){this.removed.delete(value.id);value.label=text(value.label);this.put(this.spans,this.dirtySpans,value);}
-  private finish(s:TraceSpan,at:number,status:SpanStatus='completed',timing:Timing='observed'){if(s.end!==null)return;this.span({...s,end:Math.max(s.start,at),status,endTiming:timing});}
+  private span(value:TraceSpan){
+    this.removed.delete(value.id);value.label=text(value.label);value.evidence??=evidence(value);
+    if(value.end!==null&&value.end<value.start){value={...value,metadata:{...value.metadata,reversedEnd:value.end},end:value.start,evidence:{...value.evidence,shape:'point',quality:'unavailable',notes:[...value.evidence.notes,'Completion precedes start; clock/order conflict. Duration unavailable.']}};}
+    this.put(this.spans,this.dirtySpans,value);
+    if(value.metadata.itemType){const runtime=[...this.spans.values()].find(s=>s.agentId===value.agentId&&s.turnId===value.turnId&&s.metadata.runtimeItemId&&value.id.endsWith('/item/'+s.metadata.runtimeItemId));
+      if(runtime&&!runtime.metadata.duplicateOf)this.recordModelSpan(runtime);
+    }
+  }
+  private finish(s:TraceSpan,at:number,status:SpanStatus='completed',timing:Timing='observed'){if(s.end!==null)return;this.span({...s,end:Math.max(s.start,at),status,endTiming:timing,evidence:{...evidence(s),quality:'inferred',endBoundary:'Closed by turn / observation boundary; operation completion missing'}});}
   private turn(agentId:string,turn:any,at:number,sampled:boolean){
     const id=turnKey(agentId,turn.id),old=this.turns.get(id);
     const lateStart=turn.status==='inProgress'&&old?.end!=null&&old.status!=='unknown';
     const end=lateStart?old.end:stamp(turn.completedAt)?turn.completedAt*1000:turn.status==='inProgress'?null:old?.end??at;
-    this.put(this.turns,this.dirtyTurns,{id,agentId,nativeId:turn.id,start:stamp(turn.startedAt)?turn.startedAt*1000:old?.start??at,end,status:lateStart?old.status:turn.status||old?.status||'unknown',timing:stamp(turn.startedAt)?'native':old?.timing||(sampled?'sampled':'observed')});
+    this.put(this.turns,this.dirtyTurns,{id,agentId,nativeId:turn.id,start:stamp(turn.startedAt)?turn.startedAt*1000:old?.start??at,end,status:lateStart?old.status:turn.status||old?.status||'unknown',timing:stamp(turn.startedAt)?'native':old?.timing||(sampled?'sampled':'observed'),resolutionMs:stamp(turn.startedAt)?1000:old?.resolutionMs||1,endTiming:end===null?undefined:stamp(turn.completedAt)?'native':old?.endTiming||(sampled?'sampled':'observed')});
   }
   private item(agentId:string,turnId:string,item:Item,at:number,phase:'start'|'finish'|'sample',nativeAt?:number,sampleRunning?:boolean){
     if(!item?.id)return;
@@ -104,8 +114,16 @@ export class TraceJournal {
     if(phase==='start'&&stamp(nativeAt)&&!this.continuations.has(base)){start=nativeAt;timing='native';}
     if(!old&&done&&phase==='finish'&&duration!==undefined){start=Math.max(0,time-duration);timing=stamp(nativeAt)?'native':'observed';}
     if (!old && done && duration===undefined) timing='unavailable';
-    const end=done?Math.max(start,stamp(nativeAt)?nativeAt:old?.end??time):old?.end??null;
-    this.span({id,agentId,turnId,parentSpanId:old?.parentSpanId??null,...info,start,end,status:failed?'error':old?.end!=null?old.status:done?'completed':'running',timing,endTiming:done?(stamp(nativeAt)?'native':old?.endTiming||(phase==='sample'?'sampled':'observed')):old?.endTiming,durationMs:duration,metadata:{...old?.metadata,...info.metadata,operationId:base,...(timing==='unavailable'?{note:'Item found in history. Its position is first observation, not execution time.'}:{}),...(id!==base?{gap:'Continued after a recording gap; earlier timing is retained separately'}:{})}});
+    let end=done?(stamp(nativeAt)?nativeAt:Math.max(start,old?.end??time)):old?.end??null;
+    const point=['reasoning','userMessage','subAgentActivity'].includes(item.type)||timing==='unavailable'||end===start;
+    const actualEnd=end;if(point)end=start;
+    const output=['agentMessage','plan'].includes(item.type),observation=this.outputObservations.get(base),streaming=output&&(old?.metadata.streamingObserved===true||observation?.streaming===true);
+    if(output){info.category='unknown';if(streaming){start=old?.metadata.firstOutputObservedAt??observation!.first;info.category='llm';if(done)end=Math.max(start,phase==='sample'&&old?.end!=null?old.end:at);}}
+    const directStart=timing==='native'&&(phase==='start'||old?.evidence?.startBoundary==='item/started timestamp');
+    const directEnd=done&&stamp(nativeAt)||old?.endTiming==='native';
+    const quality:TimingEvidence['quality']=timing==='unavailable'?'unavailable':directStart&&directEnd?'measured':'inferred';
+    const timingEvidence:TimingEvidence={shape:point?'point':'span',quality,source:phase==='sample'&&!old?'Structure history snapshot':'Codex app-server',clock:timing==='native'?'container wall clock':'Structure wall clock',resolutionMs:1,startBoundary:directStart?'item/started timestamp':!old&&done&&duration!==undefined?'Completion minus reported duration':old?.evidence?.startBoundary||'First observation',endBoundary:done?(stamp(nativeAt)?'item/completed timestamp':'Completion observed on refresh'):old?.evidence?.endBoundary,correlation:'exact',notes:[...(item.type==='reasoning'?['Reasoning item observation; not continuous reasoning or model compute.']:[]),...(!directStart||!directEnd?['One or both lifecycle boundaries were reconstructed or observed after the event.']:[])]};
+    this.span({id,agentId,turnId,parentSpanId:old?.parentSpanId??null,...info,start,end,executionState:output?(streaming?'generating':'unknownModel'):undefined,evidence:streaming?{...timingEvidence,quality:'inferred',clock:'Structure receipt clock',startBoundary:'First output delta received',endBoundary:done?'Item completion received':undefined,notes:['Observed streaming lifecycle; pauses between deltas and server compute are not measurable.']}:timingEvidence,status:failed?'error':phase==='finish'?'completed':old?.end!=null?old.status:done?'completed':'running',timing,endTiming:done?(stamp(nativeAt)?'native':old?.endTiming||(phase==='sample'?'sampled':'observed')):old?.endTiming,durationMs:duration,metadata:{...old?.metadata,...info.metadata,...(observation?{firstOutputObservedAt:observation.first,lastOutputObservedAt:observation.last,outputObservationCount:observation.count,streamingObserved:streaming}:{}),operationId:base,...(stamp(nativeAt)?phase==='start'?{nativeStartedAtMs:nativeAt}:{nativeCompletedAtMs:nativeAt}:{}),...(point?{lifecycleEnd:actualEnd}:{}),...(timing==='unavailable'?{note:'Item found in history. Its position is first observation, not execution time.'}:{}),...(id!==base?{gap:'Continued after a recording gap; earlier timing is retained separately'}:{})}});
     for(const target of info.relatedAgentIds){
       if(item.tool==='spawnAgent')this.agent({id:target,parentThreadId:agentId,preview:item.prompt},at);
       else if(item.type==='subAgentActivity'&&!this.agents.has(target))this.agent({id:target,parentThreadId:agentId,agentNickname:item.agentPath?.split('/').at(-1)},at);
@@ -130,7 +148,20 @@ export class TraceJournal {
     if(method==='item/started'||method==='item/completed')this.item(agentId,p.turnId,p.item,at,method==='item/started'?'start':'finish',method==='item/started'?p.startedAtMs:p.completedAtMs);
     if(method==='hook/started'||method==='hook/completed'){
       const run=p.run,id=`${agentId}/hook/${run.id}`,old=this.spans.get(id),done=method==='hook/completed';
-      this.span({id,agentId,turnId:p.turnId||null,parentSpanId:null,category:run.status==='failed'?'error':run.status==='blocked'?'waiting':'tool',kind:'hook',label:`${run.eventName} hook`,start:stamp(run.startedAt)?run.startedAt*1000:old?.start??at,end:done?(stamp(run.completedAt)?run.completedAt*1000:at):old?.end??null,status:old?.end!=null&&!done?old.status:run.status==='failed'?'error':done?'completed':'running',timing:stamp(run.startedAt)?'native':'observed',endTiming:stamp(run.completedAt)?'native':'observed',durationMs:stamp(run.durationMs)?run.durationMs:undefined,relatedAgentIds:[],metadata:{hookStatus:run.status,output:preview(run.entries),description:text(run.statusMessage),note:'Hook timestamps have second precision; durationMs is reported separately. Not a model/tool-call count.'}});
+      const rawStart=stamp(run.startedAt)?run.startedAt*1000:old?.start??at,rawEnd=stamp(run.completedAt)?run.completedAt*1000:at;
+      const reported=stamp(run.durationMs)?run.durationMs:old?.durationMs;
+      const finished=done||old?.end!==null&&old?.end!==undefined;
+      const finishAt=done?(reported!==undefined?rawStart+reported:Math.max(rawStart,rawEnd)):old?.end??null;
+      this.span({id,agentId,turnId:p.turnId||null,parentSpanId:null,category:run.status==='failed'?'error':'tool',kind:'hook',executionState:'hook',label:`${run.eventName} hook`,start:rawStart,end:finishAt,status:old?.end!=null&&!done?old.status:run.status==='failed'?'error':done?'completed':'running',timing:stamp(run.startedAt)?'native':'observed',endTiming:finished?'observed':undefined,durationMs:reported,relatedAgentIds:[],evidence:{shape:finishAt===rawStart&&reported===undefined?'point':'span',quality:'inferred',source:'Codex app-server hook summary',clock:'container wall clock',resolutionMs:1000,startBoundary:'Hook startedAt, truncated to seconds',endBoundary:finished?'Start plus reported duration; subsecond position unknown':undefined,correlation:'exact',notes:['Reported duration is measured separately. Timeline placement is uncertain within one second; native timestamps are preserved in metadata.']},metadata:{hookStatus:run.status,output:preview(run.entries),description:text(run.statusMessage),nativeStartedAtMs:rawStart,nativeCompletedAtMs:done?rawEnd:old?.metadata.nativeCompletedAtMs,note:'Synchronous hook only; asynchronous hook execution is not exposed.'}});
+    }
+    if(['item/agentMessage/delta','item/plan/delta','item/reasoning/summaryTextDelta','item/reasoning/textDelta'].includes(method)){
+      const id=itemKey(agentId,p.turnId,p.itemId),s=this.spans.get(id),old=this.outputObservations.get(id);
+      this.outputObservations.set(id,{first:Math.min(old?.first??at,at),last:Math.max(old?.last??at,at),count:(old?.count||0)+1,streaming:old?.streaming||!s||s.end===null});
+      while(this.outputObservations.size>TRACE_LIMIT)this.outputObservations.delete(this.outputObservations.keys().next().value!);
+      if(s){const reasoning=s.kind==='reasoningOutput',first=s.metadata.firstOutputObservedAt??at;
+        const live=s.end===null;
+        this.span({...s,...(!reasoning&&live?{start:first,category:'llm' as Category,executionState:'generating' as ExecutionState,evidence:{...evidence(s),quality:'inferred' as const,clock:'Structure receipt clock',startBoundary:'First output delta received',notes:['Observed streaming lifecycle, not continuous model compute. No provider first-token timestamp.']}}:{}),metadata:{...s.metadata,lifecycleStartedAt:s.metadata.lifecycleStartedAt??s.start,firstOutputObservedAt:first,streamingObserved:s.metadata.streamingObserved||!reasoning&&live,lastOutputObservedAt:at,outputObservationCount:(s.metadata.outputObservationCount||0)+1,outputClock:'Structure receipt clock; not provider first-token time'}});
+      }
     }
     if(method==='error')this.error(agentId,p.turnId,p.error,at);
   }
@@ -141,7 +172,7 @@ export class TraceJournal {
       this.turn(thread.id,turn,at,sampled);
       for(const item of turn.items){
         const existing=this.spans.get(this.continuations.get(itemKey(thread.id,turn.id,item.id))||itemKey(thread.id,turn.id,item.id));
-        if(!existing||existing.end===null||(existing.metadata.gap&&item.status==='inProgress')||item.status==='failed')this.item(thread.id,turn.id,item,at,'sample',undefined,turn.status==='inProgress'&&(item.status==='inProgress'||(!item.status&&(existing?.end===null||item===turn.items.at(-1)))));
+        if(!existing||existing.end===null||item.type==='reasoning'||(existing.metadata.gap&&item.status==='inProgress')||item.status==='failed')this.item(thread.id,turn.id,item,at,'sample',undefined,turn.status==='inProgress'&&(item.status==='inProgress'||(!item.status&&(existing?.end===null||item===turn.items.at(-1)))));
       }
       if(turn.status!=='inProgress')for(const s of this.spans.values())if(s.agentId===thread.id&&s.turnId===turn.id&&s.end===null&&s.kind!=='backgroundCommand')this.finish(s,at,turn.status==='failed'?'error':'unknown',sampled?'sampled':'observed');
     }
@@ -160,10 +191,20 @@ export class TraceJournal {
     if(wait&&(!turn||open.length))this.finish(wait,at);
     if(turn&&!open.length&&!wait){const id=`${thread.id}/${turn.id}/gap/${at}/${this.revision}`;this.span({id,agentId:thread.id,turnId:turn.id,parentSpanId:null,category:'unknown',kind:'runtimeWait',label:'Awaiting runtime events',start:at,end:null,status:'running',timing:sampled?'sampled':'observed',relatedAgentIds:[],metadata:{note:'Active turn without an observable item. May include model latency or unreported work; not a measured inference call.'}});}
   }
+  removeModelSpan(id:string){if(!id.startsWith('runtime/'))return;if(this.spans.delete(id)){this.dirtySpans.delete(id);this.removed.add(id);this.revision++;}}
   recordModelSpan(span:TraceSpan){
     const turn=this.turns.get(turnKey(span.agentId,span.turnId!));
-    if(span.end===null&&turn?.end!=null&&turn.status!=='unknown')span={...span,end:Math.max(span.start,turn.end),endTiming:'observed',status:'completed'};
+    if(span.end===null&&turn?.end!=null&&turn.status!=='unknown')span={...span,end:Math.max(span.start,turn.end),endTiming:'observed',status:'unknown',evidence:{...evidence(span),quality:'inferred',endBoundary:'Turn ended; request completion not observed'}};
+    const native=span.metadata.runtimeItemId?this.spans.get(itemKey(span.agentId,span.turnId!,span.metadata.runtimeItemId)):undefined;
+    if(native){
+      const clockOffsetMs=span.start-(native.metadata.nativeStartedAtMs??native.metadata.lifecycleStartedAt??native.start),notes=[...evidence(span).notes];
+      if(Math.abs(clockOffsetMs)>1000)notes.push('Matching item clocks differ by over one second; no offset correction applied.');
+      span={...span,metadata:{...span.metadata,duplicateOf:native.id,clockOffsetMs},evidence:{...evidence(span),notes}};
+      this.put(this.spans,this.dirtySpans,span);
+      this.span({...native,metadata:{...native.metadata,modelRequestId:span.metadata.modelRequestId,requestIdSource:span.metadata.requestIdSource,runtimeEvidenceId:span.id,clockOffsetMs},evidence:{...evidence(native),notes:[...evidence(native).notes,...(Math.abs(clockOffsetMs)>1000?['Runtime/app-server timestamp discrepancy; causal timing uncertain.']:[])]}});
+    }
     this.span(span);
+    if(span.end===null||span.evidence?.shape==='point')return;
     // Replace only the parts of an unknown interval explained by native model
     // telemetry. Preserve any genuinely uncovered interval and its identity.
     for(const gap of [...this.spans.values()]){
@@ -173,12 +214,12 @@ export class TraceJournal {
       this.spans.delete(gap.id);this.dirtySpans.delete(gap.id);this.removed.add(gap.id);this.revision++;
       if(gap.start<begin)this.span({...gap,end:begin,status:'completed',endTiming:'native'});
       if(end<(gap.end??Infinity))this.span({...gap,id:gap.id+'/after/'+end,start:end,
-        ...(span.kind==='modelToolCall'&&gap.end!==null?{category:'tool' as Category,kind:'toolDispatch',label:'Dispatching tool call',metadata:{source:'Runtime transition',note:'The model tool call has arrived; waiting for its next reported execution activity.'}}:{})});
+        evidence:{...evidence(gap),quality:'inferred',startBoundary:'Uncovered interval after runtime observation'}});
     }
   }
   unavailable(id:string,at:number){
     this.agent({id,status:{type:'notLoaded'}},at);
-    for(const s of this.spans.values())if(s.agentId===id&&s.end===null)this.span({...s,end:Math.max(s.start,at),status:'unknown',endTiming:'sampled',metadata:{...s.metadata,gap:'Agent unavailable; completion was not observed'}});
+    for(const s of this.spans.values())if(s.agentId===id&&s.end===null)this.span({...s,end:Math.max(s.start,at),status:'unknown',endTiming:'sampled',evidence:{...evidence(s),quality:'inferred',endBoundary:'Agent unavailable; completion unobserved'},metadata:{...s.metadata,gap:'Agent unavailable; completion was not observed'}});
     for(const t of this.turns.values())if(t.agentId===id&&t.end===null)this.put(this.turns,this.dirtyTurns,{...t,end:Math.max(t.start,at),status:'unknown'});
   }
   close(at:number,selectedOnly=false){

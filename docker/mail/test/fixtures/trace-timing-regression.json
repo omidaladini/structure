@@ -1,0 +1,258 @@
+{
+  "description": "Sanitized execution sequence. Relative timestamps preserve source overlap; command contents and identifiers omitted.",
+  "events": [
+    {
+      "id": "runtime/fixture/964797",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 901407.9067382812,
+      "kind": "prepare"
+    },
+    {
+      "id": "runtime/fixture/964799",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 901414.8940429688,
+      "kind": "request"
+    },
+    {
+      "id": "runtime/fixture/964839",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 924094.3107910156,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-0"
+    },
+    {
+      "id": "runtime/fixture/964840",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 924094.4304199219,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-0"
+    },
+    {
+      "id": "runtime/fixture/964867",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 942327.5344238281,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-1"
+    },
+    {
+      "id": "runtime/fixture/964868",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 942327.6584472656,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-1"
+    },
+    {
+      "id": "runtime/fixture/964897",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 960412.82421875,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-2"
+    },
+    {
+      "id": "runtime/fixture/964898",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 960412.9580078125,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-2"
+    },
+    {
+      "id": "runtime/fixture/964926",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 978829.2985839844,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-3"
+    },
+    {
+      "id": "runtime/fixture/964927",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 978829.4052734375,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-3"
+    },
+    {
+      "id": "runtime/fixture/964962",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 999774.5288085938,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-4"
+    },
+    {
+      "id": "runtime/fixture/964964",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 999779.0100097656,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-4"
+    },
+    {
+      "id": "runtime/fixture/964966",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1000000,
+      "kind": "output",
+      "itemType": "custom_tool_call",
+      "itemId": "output-5"
+    },
+    {
+      "id": "runtime/fixture/965026",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1043132.6801757812,
+      "kind": "done",
+      "itemType": "tool"
+    },
+    {
+      "id": "runtime/fixture/965039",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1044383.8471679688,
+      "kind": "boundary"
+    },
+    {
+      "id": "runtime/fixture/965046",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1044394.8835449219,
+      "kind": "prepare"
+    },
+    {
+      "id": "runtime/fixture/965048",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1044405.4609375,
+      "kind": "request"
+    },
+    {
+      "id": "runtime/fixture/965078",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1065334.6108398438,
+      "kind": "output",
+      "itemType": "reasoning",
+      "itemId": "output-6"
+    },
+    {
+      "id": "runtime/fixture/965079",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1065334.6982421875,
+      "kind": "done",
+      "itemType": "reasoning",
+      "itemId": "output-6"
+    },
+    {
+      "id": "runtime/fixture/965083",
+      "agentId": "main",
+      "turnId": "turn",
+      "processId": "fixture",
+      "at": 1065572.4973144531,
+      "kind": "output",
+      "itemType": "custom_tool_call",
+      "itemId": "output-7"
+    }
+  ],
+  "spans": [
+    {
+      "id": "native-0",
+      "kind": "hook",
+      "start": 1042185.9016113281,
+      "end": 1043185.9016113281,
+      "durationMs": 62,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-1",
+      "kind": "shellCommand",
+      "start": 1043370.9016113281,
+      "end": 1062649.9016113281,
+      "durationMs": 19278,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-2",
+      "kind": "reasoningOutput",
+      "start": 1065333.9016113281,
+      "end": 1065333.9016113281,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-3",
+      "kind": "hook",
+      "start": 1067185.9016113281,
+      "end": 1067185.9016113281,
+      "durationMs": 52,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-4",
+      "kind": "shellCommand",
+      "start": 1067633.9016113281,
+      "end": 1067633.9016113281,
+      "durationMs": 0,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-5",
+      "kind": "hook",
+      "start": 1067185.9016113281,
+      "end": 1067185.9016113281,
+      "durationMs": 73,
+      "timing": "native",
+      "endTiming": "native"
+    },
+    {
+      "id": "native-6",
+      "kind": "hook",
+      "start": 1067185.9016113281,
+      "end": 1067185.9016113281,
+      "durationMs": 58,
+      "timing": "native",
+      "endTiming": "native"
+    }
+  ]
+}

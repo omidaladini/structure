@@ -1,12 +1,14 @@
+import {accountTurn,displayCategory,evidence,executionState,isPoint,normalizeSpan,stateLabels,timingDuration} from '../src/web/trace-semantics.js';
 import {StableLanes,semanticMarks,geometry,zoomWindow,density} from './trace-layout.js';
 import type {TraceAgent,TraceSpan,TraceTurn,TraceSnapshot,TraceDelta,Category} from '../src/web/execution-trace.js';
 const make=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='',text='')=>{const el=document.createElement(tag);el.className=cls;el.textContent=text;return el;};
-export const duration=(ms:number)=>{ms=Math.max(0,ms);return ms<1000?`${Math.round(ms)}ms`:ms<60000?`${(ms/1000).toFixed(ms<10000?1:0)}s`:ms<3600000?`${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`:`${Math.floor(ms/3600000)}h ${Math.floor(ms/60000)%60}m`;};
+export const duration=(ms:number)=>{ms=Math.max(0,ms);return ms<1?`${ms.toFixed(2)}ms`:ms<1000?`${Math.round(ms)}ms`:ms<60000?`${(ms/1000).toFixed(ms<10000?1:0)}s`:ms<3600000?`${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`:`${Math.floor(ms/3600000)}h ${Math.floor(ms/60000)%60}m`;};
 const axisTime=(at:number,width:number)=>width<10000?new Date(at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3}):width>=86400000?new Date(at).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):clock(at);
 const clock=(at:number)=>new Date(at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-const labels:Record<Category,string>={llm:'Model',tool:'Tool / command',agent:'Agents',user:'User input',waiting:'Waiting',error:'Error',unknown:'Unknown'};
+const labels:Record<Category,string>={llm:'Model output',tool:'Tool / command',agent:'Agents',user:'User input',waiting:'Waiting',error:'Error',unknown:'Unknown'};
 const color:Record<Category,string>={llm:'model',tool:'tool',agent:'agent',user:'input',waiting:'idle',error:'error',unknown:'unknown'};
-const elapsed=(s:TraceSpan,now:number)=>s.durationMs??Math.max(0,(s.end??now)-s.start);
+const elapsed=(s:TraceSpan,now:number)=>timingDuration(s,now)??0;
+const spanDuration=(s:TraceSpan,now:number)=>isPoint(s)?'Event':duration(elapsed(s,now));
 // Open operations sort after every completed operation; no predicted times.
 const executionOrder=(a:TraceSpan,b:TraceSpan)=>(a.end??Infinity)-(b.end??Infinity)||a.start-b.start||a.id.localeCompare(b.id);
 const ROW_HEIGHT=46;
@@ -26,7 +28,7 @@ export class ActivityView {
   private inspectRequested=false;private contexts=new Set<string>();private focusRow:string|null=null;private cachedMinimap='';
   private status=make('span','monitor-connection');private live=make('button','quiet-button','Jump to Live');private range=make('select');
   private axis=make('div','trace-axis');private inspector=make('section','activity-inspector');private note=make('p','monitor-note');private empty=make('p','monitor-empty','No execution spans recorded yet.');
-  private inspectSignature='';private counter=0;private following=true;private followRequested=false;
+  private inspectSignature='';private accounting=make('section','turn-accounting');private accountingKey='';private counter=0;private following=true;private followRequested=false;
   private reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
   private scrollPositions=new WeakMap<HTMLElement,number>();
   constructor(private onChat:(id:string)=>void){
@@ -61,9 +63,9 @@ export class ActivityView {
   }
   replace(snapshot?:TraceSnapshot){if(!snapshot||snapshot.version!==2)return;if(this.runId!==snapshot.runId){this.expanded.clear();this.contexts.clear();for(const v of this.views.values())v.allocation=new StableLanes();this.selected=null;this.end=null;this.following=true;this.followRequested=true;}
     this.runId=snapshot.runId;this.revision=snapshot.revision;this.offset=snapshot.at-Date.now();this.frozen=snapshot.at;this.dropped=snapshot.dropped;
-    this.agents=new Map(snapshot.agents.map(a=>[a.id,a]));this.turns=new Map(snapshot.turns.map(t=>[t.id,t]));this.spans=new Map(snapshot.spans.map(s=>[s.id,s]));this.schedule();}
+    this.agents=new Map(snapshot.agents.map(a=>[a.id,a]));this.turns=new Map(snapshot.turns.map(t=>[t.id,t]));this.spans=new Map(snapshot.spans.map(s=>[s.id,normalizeSpan(s)]));this.schedule();}
   update(delta:TraceDelta){if(delta.runId!==this.runId||delta.revision<=this.revision)return;this.revision=delta.revision;this.offset=delta.at-Date.now();this.frozen=delta.at;this.dropped=delta.dropped;
-    for(const a of delta.agents)this.agents.set(a.id,a);for(const t of delta.turns)this.turns.set(t.id,t);for(const s of delta.spans)this.spans.set(s.id,s);for(const id of delta.removed)this.spans.delete(id);for(const id of delta.removedAgents||[])this.agents.delete(id);for(const id of delta.removedTurns||[])this.turns.delete(id);this.schedule();}
+    for(const a of delta.agents)this.agents.set(a.id,a);for(const t of delta.turns)this.turns.set(t.id,t);for(const s of delta.spans)this.spans.set(s.id,normalizeSpan(s));for(const id of delta.removed)this.spans.delete(id);for(const id of delta.removedAgents||[])this.agents.delete(id);for(const id of delta.removedTurns||[])this.turns.delete(id);this.schedule();}
   setOnline(value:boolean){if(this.online&&!value)this.frozen=this.now();this.online=value;this.schedule();}
   now(){return this.online?Date.now()+this.offset:this.frozen;}
   show(){this.visible=true;this.panel.hidden=false;this.followRequested=this.follows();this.schedule();}
@@ -88,16 +90,17 @@ export class ActivityView {
     const b=this.bounds();this.chart.style.setProperty('--trace-start',String(b.start));this.chart.style.setProperty('--trace-now',String(b.now));this.chart.style.setProperty('--trace-ms',String(b.width));this.chart.style.setProperty('--trace-scale',(100/b.width).toFixed(12)+'%');
     this.status.textContent=!this.online?'Disconnected · paused':this.end===null?(this.following?'Live · following':'Live · scroll paused'):'History · '+clock(b.end);this.status.classList.toggle('online',this.online&&this.end===null);this.live.classList.toggle('active',this.follows());this.live.setAttribute('aria-pressed',String(this.follows()));
     [...this.axis.lastElementChild!.children].forEach((node,i)=>node.textContent=i===4&&this.end===null?'NOW':axisTime(b.start+b.width*i/4,b.width));
-    const all=[...this.spans.values()],open=all.filter(s=>s.end===null),active=new Set(open.map(s=>s.agentId)),errors=all.filter(s=>s.status==='error').length;
+    const all=[...this.spans.values()].filter(s=>!s.metadata.duplicateOf),open=all.filter(s=>s.end===null&&!isPoint(s)),active=new Set(open.map(s=>s.agentId)),errors=all.filter(s=>s.status==='error').length;
     const turns=[...this.turns.values()],running=open.length>0||turns.some(t=>t.end===null&&t.status==='inProgress');const end=running?b.now:Math.max(...turns.map(t=>t.end||t.start),...all.map(s=>s.end||s.start),b.start);
     const start=this.sessionBounds().start;
     this.summary.textContent=`${running?'Running':turns.length?'Completed / idle':'Ready'} · ${duration(end-start)} · ${this.agents.size} agent${this.agents.size===1?'':'s'} · ${active.size} active · ${toolCount(all)} observed tools · Model requests ${modelCount(all)||'—'} observed`;
     const errorSpans=this.errors(),inView=this.visibleSpans(errorSpans).length;this.errorButton.textContent=`${errorSpans.length} errors ${this.dropped?'retained':'session'} · ${inView} in view`;this.errorButton.disabled=!errorSpans.length;const ei=errorSpans.findIndex(s=>s.id===this.selected);this.previousError.disabled=!errorSpans.length||ei===0;this.nextError.disabled=!errorSpans.length||ei===errorSpans.length-1;this.drawMinimap();
+    this.renderAccounting();
     this.summary.title='Counts cover retained observations. Model request counts cover requests observed in local runtime logs.';
-    for(const [id,v] of this.views){const current=open.filter(s=>s.agentId===id),latest=current.sort((a,b)=>a.start-b.start).at(-1);v.status.textContent=current.length?`${current.length>1?current.length+' concurrent · ':''}${labels[latest!.category]} · ${this.label(latest!)} · ${duration(b.now-latest!.start)}`:this.agents.get(id)?.status||'Unknown';
-      for(const [spanId,row] of v.rows){const s=this.spans.get(spanId);if(s?.end===null)row.querySelector('.trace-duration')!.textContent=duration(elapsed(s,b.now));}
+    for(const [id,v] of this.views){const current=open.filter(s=>s.agentId===id),latest=current.sort((a,b)=>a.start-b.start).at(-1);v.status.textContent=current.length?`${current.length>1?current.length+' overlapping · ':''}${[...new Set(current.map(s=>stateLabels[executionState(s)]))].join(' + ')} · ${duration(b.now-latest!.start)}`:this.agents.get(id)?.status||'Unknown';
+      for(const [spanId,row] of v.rows){const s=this.spans.get(spanId);if(s?.end===null)row.querySelector('.trace-duration')!.textContent=spanDuration(s,b.now);}
     }
-    const selected=this.selected&&this.spans.get(this.selected);const elapsedNode=this.inspector.querySelector('.inspector-duration');if(selected&&elapsedNode)elapsedNode.textContent=duration(elapsed(selected,b.now));
+    const selected=this.selected&&this.spans.get(this.selected);const elapsedNode=this.inspector.querySelector('.inspector-duration');if(selected&&elapsedNode)elapsedNode.textContent=spanDuration(selected,b.now);
   }
   private bars(track:HTMLElement,map:Map<string,HTMLButtonElement>,items:TraceSpan[],allocation:StableLanes){
     const bounds=this.bounds(),pixels=track.clientWidth||600,marks=semanticMarks(items,allocation.assign(items),bounds,pixels,bounds.now),keep=new Set<string>();
@@ -105,11 +108,11 @@ export class ActivityView {
     for(const mark of marks){keep.add(mark.id);let bar=map.get(mark.id);if(!bar){bar=make('button','trace-bar');bar.dataset.span=mark.id;map.set(mark.id,bar);track.append(bar);}
       const s=mark.spans[0],group=mark.spans.length>1;bar.dataset.count=String(mark.spans.length);bar.dataset.lane=String(mark.lane);
       bar.className=`trace-bar state-${color[mark.category]} ${group?'trace-cluster':''} ${mark.errors?'trace-failed':''} ${mark.spans.some(s=>s.end===null)?'ongoing':''} ${s.timing==='unavailable'?'trace-untimed':''}`;
-      bar.style.top=(mark.lane*23+3)+'px';bar.style.height='18px';this.position(bar,{...s,start:mark.start,end:group?mark.end:s.end});
+      bar.style.top=(mark.lane*23+3)+'px';bar.style.height='18px';this.position(bar,{...s,start:mark.start,end:group?mark.end:s.end,...(group?{evidence:{...evidence(s),shape:'span' as const}}:{})});
       const ink=bar.querySelector<HTMLElement>('.trace-ink')!;
-      if(group){const width=Math.max(1,mark.end-mark.start),paint=`var(--activity-${color[mark.category]})`,stops=mark.intervals.flatMap(i=>{const a=(i.start-mark.start)/width*100,b=(i.end-mark.start)/width*100;return [`transparent ${a}%`,`${paint} ${a}%`,`${paint} ${b}%`,`transparent ${b}%`];});ink.style.backgroundImage=`linear-gradient(to right,${stops.join(',')})`;ink.style.backgroundColor='transparent';}else{ink.style.backgroundImage='';ink.style.backgroundColor='';}
+      if(group){const width=Math.max(1,mark.end-mark.start),paint=`var(--activity-${color[mark.category]})`,stops=mark.intervals.flatMap(i=>{const a=(i.start-mark.start)/width*100,b=Math.min(100,Math.max((i.end-mark.start)/width*100,a+(i.end===i.start?100/Math.max(1,width*pixels/bounds.width):0)));return [`transparent ${a}%`,`${paint} ${a}%`,`${paint} ${b}%`,`transparent ${b}%`];});ink.style.backgroundImage=`linear-gradient(to right,${stops.join(',')})`;ink.style.backgroundColor='transparent';}else{ink.style.backgroundImage='';ink.style.backgroundColor='';}
       const label=group?`${mark.spans.length} ${mark.category==='tool'?'tools':labels[mark.category].toLowerCase()+' spans'}`:this.label(s);const width=geometry({...s,start:mark.start,end:mark.end},bounds,pixels,bounds.now).width;
-      ink.textContent=width>Math.max(65,Math.min(150,label.length*5))?label+(group?'':` · ${duration(elapsed(s,bounds.now))}`):'';
+      ink.textContent=width>Math.max(65,Math.min(150,label.length*5))?label+(group?'':` · ${spanDuration(s,bounds.now)}`):'';
       bar.setAttribute('aria-label',group?label+(mark.errors?` · ${mark.errors} errors`:''):this.tooltipText(s));bar.setAttribute('aria-pressed',String(mark.spans.some(s=>s.id===this.selected)));
       bar.onclick=event=>{event.stopPropagation();if(group){const width=Math.max(1,mark.end-mark.start);this.navigate(mark.start-width*.15,mark.end+width*.15);}else this.selectSpan(s.id);};
       this.bindTooltip(bar,()=>group?`${label} · ${mark.errors} errors
@@ -133,29 +136,30 @@ Click to zoom into individual operations`:this.tooltipText(this.spans.get(s.id)|
     const session=this.sessionBounds(),b=this.bounds(),width=Math.max(1,session.end-session.start),pixels=Math.round(this.summaryTrack.clientWidth),key=`${this.revision}/${pixels}/${Math.floor(b.now/5000)}`;
     const left=Math.max(0,(b.start-session.start)/width*100),right=Math.min(100,(b.end-session.start)/width*100);this.minimapWindow.classList.toggle('narrow',(right-left)/100*pixels<20);this.minimapWindow.style.left=left+'%';this.minimapWindow.style.width=Math.max(0,right-left)+'%';this.minimapWindow.title=`${new Date(b.start).toISOString()} → ${new Date(b.end).toISOString()}`;
     this.minimapCaption.textContent=` · ${duration(width)} · ${new Date(session.start).toLocaleDateString()}`;
-    if(key===this.cachedMinimap||!pixels)return;this.cachedMinimap=key;const dpr=devicePixelRatio||1;this.minimap.width=pixels*dpr;this.minimap.height=34*dpr;const ctx=this.minimap.getContext('2d')!;ctx.scale(dpr,dpr);const styles=getComputedStyle(this.panel),data=density([...this.spans.values()],session,b.now,Math.min(512,pixels)),max=Math.max(1,...data.counts),step=pixels/data.counts.length;
-    ctx.fillStyle=styles.getPropertyValue('--activity-model');for(let i=0;i<data.counts.length;i++){if(!data.counts[i])continue;const h=4+Math.log1p(data.counts[i])/Math.log1p(max)*24;ctx.globalAlpha=.3+.5*data.counts[i]/max;ctx.fillRect(i*step,34-h,Math.max(1,step-1),h);}ctx.globalAlpha=1;
+    if(key===this.cachedMinimap||!pixels)return;this.cachedMinimap=key;const dpr=devicePixelRatio||1;this.minimap.width=pixels*dpr;this.minimap.height=34*dpr;const ctx=this.minimap.getContext('2d')!;ctx.scale(dpr,dpr);const styles=getComputedStyle(this.panel),data=density([...this.spans.values()].filter(s=>!s.metadata.duplicateOf),session,b.now,Math.min(512,pixels)),max=Math.max(1,...data.counts),step=pixels/data.counts.length;
+    for(let i=0;i<data.counts.length;i++){if(!data.counts[i])continue;const h=4+Math.log1p(data.counts[i])/Math.log1p(max)*24;let y=34;for(const [category,counts] of Object.entries(data.states)){if(!counts![i])continue;const part=h*counts![i]/data.counts[i];ctx.fillStyle=styles.getPropertyValue('--activity-'+color[category as Category]);ctx.globalAlpha=.8;ctx.fillRect(i*step,y-part,Math.max(1,step-1),part);y-=part;}}ctx.globalAlpha=1;
     ctx.fillStyle=styles.getPropertyValue('--activity-error');for(const i of data.errors)ctx.fillRect(i*step,0,2,34);
     const oldest=Math.min(...[...this.spans.values()].map(s=>s.start),b.now),missing=Math.max(0,(oldest-session.start)/width*pixels);
     if(this.dropped&&missing>1){ctx.save();ctx.beginPath();ctx.rect(0,0,missing,34);ctx.clip();ctx.strokeStyle=styles.getPropertyValue('--activity-unknown');ctx.globalAlpha=.4;for(let x=-34;x<missing;x+=8){ctx.beginPath();ctx.moveTo(x,34);ctx.lineTo(x+34,0);ctx.stroke();}ctx.restore();}
     this.summaryTrack.title='Full session activity density; red marks are errors.'+(this.dropped?' Hatched history has no retained detail.':' Empty areas have no recorded spans.');
   }
-  private tooltipText(s:TraceSpan){return `${this.label(s)} · ${labels[s.category]}
+  private tooltipText(s:TraceSpan){return `${this.label(s)} · ${stateLabels[executionState(s)]}
 ${new Date(s.start).toISOString()}
-${duration(elapsed(s,this.now()))} · ${s.status}
-${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'}${s.start===s.end?' · point event':''}`;}
+${spanDuration(s,this.now())} · ${s.status}
+${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'}${isPoint(s)?' · event timestamp; duration unavailable':''} · ${evidence(s).quality}`;}
   private bindTooltip(el:HTMLElement,text:()=>string){const show=(event?:PointerEvent)=>{this.tooltip.textContent=text();this.tooltip.hidden=false;const rect=el.getBoundingClientRect();this.tooltip.style.left=Math.max(8,Math.min(innerWidth-320,event?.clientX??rect.left))+'px';this.tooltip.style.top=Math.max(8,Math.min(innerHeight-145,(event?.clientY??rect.top)+18))+'px';};el.onpointerenter=show;el.onpointermove=show;el.onpointerleave=()=>this.tooltip.hidden=true;el.onfocus=()=>show();el.onblur=()=>this.tooltip.hidden=true;el.setAttribute('aria-describedby','trace-tooltip');}
-  private label(s:TraceSpan){const names=s.relatedAgentIds.map(id=>this.agents.get(id)?.name||id.slice(-6));return names.length&&['agentSpawn','agentWait','agentMessageSend'].includes(s.kind)?({agentSpawn:'Spawn ',agentWait:'Wait for ',agentMessageSend:'Message '} as Record<string,string>)[s.kind]+names.join(', '):s.label;}
+  private label(s:TraceSpan){if(s.kind==='modelWait')return 'Model request in flight';if(s.kind==='modelPreparation')return 'Preparing request (observed markers)';if(s.kind==='modelToolCall')return 'Tool-call output lifecycle';if(s.kind==='modelResponse')return 'Response output lifecycle';if(s.kind==='reasoningOutput'||s.kind==='modelReasoning')return 'Reasoning output observed';const names=s.relatedAgentIds.map(id=>this.agents.get(id)?.name||id.slice(-6));return names.length&&['agentSpawn','agentWait','agentMessageSend'].includes(s.kind)?({agentSpawn:'Spawn ',agentWait:'Wait for ',agentMessageSend:'Message '} as Record<string,string>)[s.kind]+names.join(', '):s.label;}
   private position(bar:HTMLElement,s:TraceSpan){
     let ink=bar.querySelector<HTMLElement>('.trace-ink');if(!ink){ink=make('i','trace-ink');bar.append(ink);}
+    const point=isPoint(s);bar.classList.toggle('point-event',point);if(point)s={...s,end:s.start};
     const track=bar.parentElement!;track.style.setProperty('--track-width',track.clientWidth+'px');track.style.setProperty('--pixel-scale','calc(var(--track-width) / var(--trace-ms))');
     const left=`max(0px, calc((${s.start} - var(--trace-start)) * var(--pixel-scale)))`,right=`min(var(--track-width), calc((${s.end??'var(--trace-now)'} - var(--trace-start)) * var(--pixel-scale)))`,hit=`min(calc(var(--track-width) - 10px), ${left})`;
-    bar.style.left=hit;bar.style.width=`max(10px, calc(${right} - ${left}))`;ink.style.left=`calc(${left} - ${hit})`;ink.style.width=`max(1px, calc(${right} - ${left}))`;bar.style.setProperty('--bar-color',`var(--activity-${color[s.category]})`);bar.classList.toggle('point-event',s.end===s.start);
+    bar.style.left=hit;bar.style.width=`max(10px, calc(${right} - ${left}))`;ink.style.left=`calc(${left} - ${hit})`;ink.style.width=`max(1px, calc(${right} - ${left}))`;bar.style.setProperty('--bar-color',`var(--activity-${color[displayCategory(s)]})`);bar.classList.toggle('point-event',s.end===s.start);
   }
   private render(){if(!this.visible)return;
     const explicitFollow=this.followRequested;let followPage=explicitFollow;this.followRequested=false;
     const anchorEl=[...this.views.values()].find(v=>v.el.getBoundingClientRect().bottom>this.panel.getBoundingClientRect().top);const anchor=anchorEl?.el.getBoundingClientRect().top;
-    const all=[...this.spans.values()];this.empty.hidden=!!all.length;
+    const all=[...this.spans.values()].filter(s=>!s.metadata.duplicateOf);this.empty.hidden=!!all.length;
     const ids=new Set<string>();
     for(const agent of [...this.agents.values()].sort((a,b)=>Number(!!a.parentId)-Number(!!b.parentId)||a.start-b.start||a.id.localeCompare(b.id))){
       ids.add(agent.id);let v=this.views.get(agent.id);
@@ -183,7 +187,7 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
       }
     }
     for(const [id,v] of this.views)if(!ids.has(id)){v.el.remove();this.views.delete(id);}
-    this.note.textContent=`The minimap covers the full session; empty areas have no recorded spans${this.dropped?' and hatched history has no retained detail':''}. Completed operations sort by finish time; ongoing operations stay at the bottom, newest last. Live follows new work; scroll up or select a span to pause. Native timestamps are exact when supplied. Sampled/unknown placement is marked in span details. Model waits and generation use local runtime telemetry where available. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
+    this.note.textContent=`The minimap covers the full session; empty areas have no recorded spans${this.dropped?' and hatched history has no retained detail':''}. Completed operations sort by finish time; ongoing operations stay at the bottom, newest last. Live follows new work; scroll up or select a span to pause. Timing source, precision and inferred boundaries are shown in details. Output lifecycle markers do not measure provider compute. Point events have no execution duration. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
     this.renderInspector();this.tick();
     if(this.inspectRequested&&innerWidth<1200){
       // Explicit inspection owns this scroll. Applying the pre-render anchor
@@ -210,9 +214,9 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
       if(positions.size&&!this.reducedMotion.matches&&moved){for(const animation of row.getAnimations())animation.cancel();const oldTop=positions.get(s.id),delta=oldTop===undefined?12:oldTop-row.getBoundingClientRect().top;
         if(Math.abs(delta)>1){row.animate([{transform:`translateY(${delta}px)`,opacity:oldTop===undefined?0:1},{transform:'translateY(0)',opacity:1}],{duration:240,easing:'cubic-bezier(.2,.7,.2,1)'});}
       }row.classList.toggle('selected',this.selected===s.id);
-      const label=row.children[0] as HTMLButtonElement;label.textContent=this.label(s);label.title=`${labels[s.category]} · turn ${s.turnId||'unknown'} · ${s.label}`;const turns=[...this.turns.values()].filter(t=>t.agentId===s.agentId).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));const turn=turns.findIndex(t=>t.nativeId===s.turnId);label.dataset.category=(turn>=0?'Turn '+(turn+1)+' · ':'')+labels[s.category];
-      const bar=row.querySelector<HTMLButtonElement>('.trace-bar')!;bar.className=`trace-bar state-${color[s.category]} ${s.end===null?'ongoing':''} ${s.status==='error'?'trace-failed':''} ${s.timing==='unavailable'?'trace-untimed':''}`;this.position(bar,s);bar.setAttribute('aria-label',this.tooltipText(s));this.bindTooltip(bar,()=>this.tooltipText(this.spans.get(s.id)||s));
-      row.querySelector('.trace-duration')!.textContent=duration(elapsed(s,this.now()));
+      const label=row.children[0] as HTMLButtonElement;label.textContent=this.label(s);label.title=`${stateLabels[executionState(s)]} · turn ${s.turnId||'unknown'} · ${s.label}`;const turns=[...this.turns.values()].filter(t=>t.agentId===s.agentId).sort((a,b)=>a.start-b.start||a.id.localeCompare(b.id));const turn=turns.findIndex(t=>t.nativeId===s.turnId);label.dataset.category=(turn>=0?'Turn '+(turn+1)+' · ':'')+stateLabels[executionState(s)];
+      const bar=row.querySelector<HTMLButtonElement>('.trace-bar')!;bar.className=`trace-bar state-${color[displayCategory(s)]} ${s.end===null?'ongoing':''} ${s.status==='error'?'trace-failed':''} ${s.timing==='unavailable'?'trace-untimed':''}`;this.position(bar,s);bar.setAttribute('aria-label',this.tooltipText(s));this.bindTooltip(bar,()=>this.tooltipText(this.spans.get(s.id)||s));
+      row.querySelector('.trace-duration')!.textContent=spanDuration(s,this.now());
     }
     for(const [id,row] of v.rows)if(!keep.has(id)){row.remove();v.rows.delete(id);}
     // Match keyboard and reading order to the visual order without rebuilding rows.
@@ -220,19 +224,36 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
     for(const id of keep){const row=v.rows.get(id)!;if(row!==next)v.canvas.insertBefore(row,next);else next=next.nextElementSibling;}
     if(focused?.isConnected&&v.canvas.contains(focused)&&document.activeElement!==focused)focused.focus({preventScroll:true});
   }
+  private renderAccounting(){
+    const s=this.selected&&this.spans.get(this.selected);if(!s||!this.accounting.isConnected)return;
+    const turn=[...this.turns.values()].find(t=>t.agentId===s.agentId&&t.nativeId===s.turnId);
+    if(!turn){this.accounting.textContent='Turn boundaries unavailable; wall-clock accounting cannot be established.';return;}
+    const key=`${turn.id}/${this.revision}/${turn.end===null?Math.floor(this.now()/1000):turn.end}`;if(key===this.accountingKey)return;this.accountingKey=key;
+    const result=accountTurn(turn,[...this.spans.values()],this.now());
+    const title=make('h3','','Turn timing'),summary=make('p','',`${duration(result.wallMs)} wall clock · peak ${result.peakConcurrency} ${result.partial?'observed/inferred intervals':'observed operations'} · ${duration(result.overlapMs)} overlap · ${duration(result.unattributedMs)} unattributed`),table=make('table');
+    const head=make('tr');for(const text of ['Activity','Cumulative','Coverage'])head.append(make('th','',text));table.append(head);
+    for(const [label,bucket] of Object.entries(result.categories)){const row=make('tr');row.title=`Measured coverage: ${duration(bucket.measuredCoverageMs)}; inferred coverage: ${duration(bucket.inferredCoverageMs)}. Reported duration total: ${duration(bucket.reportedDurationMs)}.`;for(const text of [label,bucket.pointEvents===bucket.operations?'—':duration(bucket.cumulativeMs),bucket.pointEvents===bucket.operations?'—':duration(bucket.coverageMs)])row.append(make('td','',text));table.append(row);}
+    this.accounting.replaceChildren(title,summary,table,make('p','inspector-estimate','Coverage is an interval union per category. Categories overlap and are not additive. Model requests include output lifecycles. Point events add no duration. '+(turn.resolutionMs===1000?'Turn boundaries have one-second precision. ':'')+(result.partial?'Includes inferred timing / partial observations. ':'')+(result.uncertainCorrelation?'Some causal correlations are unknown.':'')));
+  }
   private renderInspector(){
     const s=this.selected?this.spans.get(this.selected):null;
     if(!s){const label=this.selected?'This span is no longer retained.':'Expand an agent to inspect its operations. Select a span to see timing, input, output and relationships.';if(this.inspectSignature!==label){this.inspectSignature=label;this.inspector.replaceChildren(make('p','',label));}return;}
     const signature=JSON.stringify([s,this.agents.get(s.agentId)?.name,s.relatedAgentIds.map(id=>this.agents.get(id)?.name)]);if(signature===this.inspectSignature)return;this.inspectSignature=signature;
+    const sameSelection=this.inspector.dataset.span===s.id,scroll=this.inspector.scrollTop,opened=sameSelection?[...this.inspector.querySelectorAll('details')].map(d=>d.open):[];this.inspector.dataset.span=s.id;
     const agent=this.agents.get(s.agentId),top=make('div','inspector-heading'),chat=make('button','quiet-button','View conversation ↗');chat.onclick=()=>this.onChat(s.agentId);top.append(make('h2','',this.label(s)),chat);this.inspector.replaceChildren(top);
-    const detail=make('div','inspector-state');detail.append(make('i','state-'+(s.status==='error'?'error':color[s.category])),make('strong','',`${agent?.name||s.agentId} · ${labels[s.category]} · ${s.status}`),make('span','inspector-duration',duration(elapsed(s,this.now()))));this.inspector.append(detail);
-    this.inspector.append(make('p','inspector-time',`${new Date(s.start).toISOString()} → ${s.end===null?'Now':new Date(s.end).toISOString()} · ${s.timing} start / ${s.endTiming||s.timing} end`));
-    if(s.timing!=='native'||s.endTiming&&s.endTiming!=='native')this.inspector.append(make('p','inspector-estimate',s.timing==='unavailable'?'Execution position is unavailable. This marker shows when Structure first saw the completed item.':s.timing==='sampled'?'Observed on refresh; boundaries may lag.':s.timing==='legacy'?'Legacy state interval, recorded before individual spans were available.':'Timing includes observations made by Structure; it is not a measured model request.'));
+    const detail=make('div','inspector-state');detail.append(make('i','state-'+(s.status==='error'?'error':color[displayCategory(s)])),make('strong','',`${agent?.name||s.agentId} · ${stateLabels[executionState(s)]} · ${s.status}`),make('span','inspector-duration',spanDuration(s,this.now())));this.inspector.append(detail);
+    const ev=evidence(s);
+    this.inspector.append(make('p','inspector-time',isPoint(s)?`Event at ${new Date(s.start).toISOString()} · execution duration unavailable`:`${new Date(s.start).toISOString()} → ${s.end===null?'Open':new Date(s.end).toISOString()}`));
+    this.inspector.append(make('p','inspector-estimate',`${ev.shape==='point'?'Point event':s.end===null?'Open span':ev.quality==='measured'?'Measured lifecycle interval':'Inferred interval'} · ${ev.source}. ${ev.startBoundary}${ev.endBoundary?' → '+ev.endBoundary:''}. Clock: ${ev.clock}; resolution ${duration(ev.resolutionMs)}. Identity correlation: ${ev.correlation}. ${ev.notes.join(' ')}`));
+    if(s.durationMs!==undefined)this.inspector.append(make('p','inspector-estimate',`Runtime-reported operation duration: ${duration(s.durationMs)}. This may differ from the lifecycle interval or its placement precision.`));
+    if(!s.parentSpanId)this.inspector.append(make('p','inspector-estimate','No parent operation is established. Overlapping siblings show temporal overlap; their causal relationship is unknown.'));
+    this.inspector.append(this.accounting);this.accountingKey='';this.renderAccounting();
     const relations=make('div','trace-relations');const linked=[...(s.parentSpanId?[{id:s.parentSpanId,label:'Parent operation'}]:[]),...[...this.spans.values()].filter(x=>x.parentSpanId===s.id).map(x=>({id:x.id,label:'Child: '+x.label})),...[...this.spans.values()].filter(x=>x.id!==s.id&&s.metadata.modelRequestId&&x.metadata.modelRequestId===s.metadata.modelRequestId).slice(0,12).map(x=>({id:x.id,label:'Same request: '+x.label}))];for(const link of linked){const button=make('button','quiet-button',link.label);button.onclick=()=>this.reveal(link.id);relations.append(button);}
 for(const id of s.relatedAgentIds){const button=make('button','quiet-button',(s.kind==='agentSpawn'?'Spawned ':s.kind==='agentWait'?'Waiting for ':'Related: ')+(this.agents.get(id)?.name||id.slice(-8)));button.onclick=()=>{this.pauseFollow();this.expanded.add(id);this.schedule();this.views.get(id)?.el.scrollIntoView({block:'nearest'});};relations.append(button);}if(agent?.parentId)relations.append(make('span','',`Parent agent: ${this.agents.get(agent.parentId)?.name||agent.parentId}`));this.inspector.append(relations);
     for(const [key,value] of Object.entries(s.metadata)){if(value===undefined||value===null||value===''||key==='toolCall')continue;const string=typeof value==='string'?value:JSON.stringify(value);const block=make('div','trace-field');block.append(make('span','eyebrow',key),make('pre','inspector-command',string.slice(0,500)));if(['command','input','output','error','modelRequestId'].includes(key)){const copy=make('button','quiet-button','Copy '+key);copy.onclick=async()=>{try{await navigator.clipboard.writeText(string);copy.textContent='Copied';}catch{copy.textContent='Select text to copy';}};block.append(copy);}if(string.length>500){const more=make('details'),summary=make('summary','','More detail (bounded preview)');more.append(summary,make('pre','inspector-command',string));block.append(more);}this.inspector.append(block);}
     const raw=make('details'),rawTitle=make('summary','','Raw trace event');raw.append(rawTitle,make('pre','inspector-command',JSON.stringify(s,null,2)));this.inspector.append(raw);
     const ids=make('details'),summary=make('summary','','Trace identifiers');ids.append(summary,make('pre','inspector-command',JSON.stringify({span:s.id,agent:s.agentId,turn:s.turnId,parentSpan:s.parentSpanId,kind:s.kind,startedAt:new Date(s.start).toISOString(),endedAt:s.end===null?null:new Date(s.end).toISOString(),nativeDurationMs:s.durationMs},null,2)));this.inspector.append(ids);
     const siblings=[...this.spans.values()].filter(x=>x.agentId===s.agentId&&x.start<s.start).sort((a,b)=>b.start-a.start);if(siblings[0]){const previous=make('button','quiet-button','← Previous: '+siblings[0].label);previous.onclick=()=>this.reveal(siblings[0].id);this.inspector.append(previous);}
+    if(sameSelection){[...this.inspector.querySelectorAll('details')].forEach((d,i)=>d.open=opened[i]||false);this.inspector.scrollTop=scroll;}
   }
 }

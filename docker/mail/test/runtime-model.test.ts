@@ -25,7 +25,7 @@ test('runtime parsing only exports lifecycle metadata and excludes warmup/untrus
 });
 test('model waits and streamed tool arguments occupy their actual intervals; tool execution is separate',()=>{
  const spans=new Map<string,TraceSpan>();const phases=new ModelPhases(s=>spans.set(s.id,s));for(const r of entries)phases.accept(modelSignal(r)!);
- const s=[...spans.values()];assert.deepEqual(s.map(x=>[x.kind,x.start,x.end]),[['modelPreparation',1000,1010],['modelWait',1010,2000],['modelReasoning',2000,2001],['modelWait',2001,2200],['modelToolCall',2200,10200]]);
+ const s=[...spans.values()];assert.deepEqual(s.map(x=>[x.kind,x.start,x.end]),[['modelPreparation',1000,1010],['modelWait',1010,2000],['modelReasoning',2000,2000],['modelWait',2001,2200],['modelToolCall',2200,10200],['modelWait',10200,10400]]);
  assert.equal(s.filter(s=>s.metadata.modelRequest).length,1);assert(s.every(s=>s.end!==null));
 });
 test('runtime model backfill only removes covered unknown intervals and is repeatable',async()=>{
@@ -37,8 +37,8 @@ test('runtime model backfill only removes covered unknown intervals and is repea
  const reader=new RuntimeModelReader(home,j);
  try{
   reader.poll(13000);const trace=j.snapshot(13000);assert.equal(trace.modelCalls,1);
-  const gaps=trace.spans.filter(s=>s.kind==='runtimeWait').sort((a,b)=>a.start-b.start);assert.deepEqual(gaps.map(s=>[s.start,s.end]),[[500,1000]]);
-  assert(trace.spans.some(s=>s.kind==='modelToolCall'&&s.end===10200));assert(trace.spans.some(s=>s.kind==='toolDispatch'&&s.start===10200&&s.end===12000));const revision=j.revision;reader.poll(14000);assert.equal(j.revision,revision);
+  const gaps=trace.spans.filter(s=>s.kind==='runtimeWait').sort((a,b)=>a.start-b.start);assert.deepEqual(gaps.map(s=>[s.start,s.end]),[[500,1000],[2000,2001],[10400,12000]]);
+  assert(trace.spans.some(s=>s.kind==='modelToolCall'&&s.end===10200));assert(!trace.spans.some(s=>s.kind==='toolDispatch'));const revision=j.revision;reader.poll(14000);assert.equal(j.revision,revision);
  }finally{reader.close();await rm(home,{recursive:true,force:true});}
 });
 test('unavailable telemetry never creates a database or fabricates model activity',async()=>{

@@ -124,8 +124,11 @@ individual operations, including millisecond events. Ctrl-wheel preserves the ti
 under the cursor.
 
 Click a span for its persistent inspector (beside the chart on desktop, below on
-smaller screens): exact timestamps, timing source, command/output previews, copy
-buttons, real request/parent relationships and the retained raw trace event. Tooltips
+smaller screens): source timestamps, measured/inferred timing quality, command/output
+previews, copy buttons, established relationships and the retained raw trace event.
+Its compact turn table separates cumulative operation duration from wall-clock
+coverage, shows overlap and unattributed time, and labels inferred placement.
+Category coverages overlap and must not be added together. Tooltips
 show operation, time, status, agent and turn. Click the error count to reveal the
 latest failure, then use previous/next error controls. Session/retained error counts
 are distinct from errors in the visible window.
@@ -143,12 +146,17 @@ Native item timestamps are used where Codex supplies them. Child history and
 background processes have a passive polling fallback; sampled boundaries can lag.
 Items found only in completed history appear as explicitly untimed markers with
 native duration when available. Structure also reads Codex’s existing local runtime
-log database to show request preparation, **Waiting for model**, reasoning/response
-output, and generated tool calls. Counts show observed model requests within retained
-history. Codex flushes these logs asynchronously, so phases may be backfilled after
-a delay while retaining their original timestamps. They do not distinguish provider
-queueing, network latency, and GPU compute. Unsupported or missing telemetry remains explicitly unavailable;
-monitoring never resumes a child agent or changes Codex logging configuration.
+log database to show preparation markers, request lifecycles, and output-item
+observations. In-flight requests with unknown internal state use muted waiting
+colors. Purple is reserved for observed output streams and reasoning event ticks;
+output-item lifetimes alone do not establish continuous generation. Point events
+have timestamps, not claimed 0ms execution durations. Hook durations are reported
+separately from their second-resolution timestamp placement. Counts cover observed
+request attempts within retained history. Logs flush asynchronously, so intervals
+may be backfilled at their original timestamps. Provider first-token time, queueing,
+network-only latency, hidden reasoning and GPU compute cannot be separated by these
+sources. Unsupported telemetry remains unavailable; monitoring never resumes a child
+or changes Codex logging.
 
 Recording continues with the browser closed and retains up to 24 hours, bounded to
 8,000 spans and approximately 6 million serialized characters. Counts cover retained
