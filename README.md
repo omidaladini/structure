@@ -115,17 +115,29 @@ native Codex tab and `/codex/` web chat share that conversation while it is open
 The menu, Claude, OpenCode, and browser visits do not start a Codex backend.
 The browser shows streaming replies, expandable tool activity, earlier messages,
 and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
-The sidebar’s **Activity** page is a live Codex execution trace: a compact session
-overview and aligned timelines for the main agent and its children. Expand an agent
-to inspect individual operations, including overlapping commands, file edits,
-searches, public model output, messages, waits, and errors. Select a span for its
-input/output preview, timing source, exit code, turn, and agent relationships.
-Use 1-minute through 1-hour windows or Full run, pan and zoom (also Ctrl-wheel),
-and return to Live whenever you want. Expanded operations sort by completion time,
-with ongoing work at the bottom in start order. Live follows the newest rows;
-scroll up or inspect a span to pause following, then press Live to resume. Reorders
-animate briefly and respect reduced-motion preferences. Expanded rows are virtualized
-for long runs.
+The sidebar’s **Activity** page is a live Codex execution trace. It starts with
+collapsed agent rows beneath a full-session density minimap. Expand agents and
+turns to inspect their operations. Overlapping work has stable, separate lanes;
+late events do not shuffle existing lanes. Pixel-based semantic zoom groups dense
+short operations while preserving idle gaps and marking failures. Zoom in to reveal
+individual operations, including millisecond events. Ctrl-wheel preserves the time
+under the cursor.
+
+Click a span for its persistent inspector (beside the chart on desktop, below on
+smaller screens): exact timestamps, timing source, command/output previews, copy
+buttons, real request/parent relationships and the retained raw trace event. Tooltips
+show operation, time, status, agent and turn. Click the error count to reveal the
+latest failure, then use previous/next error controls. Session/retained error counts
+are distinct from errors in the visible window.
+
+Use the minimap to click, drag, or resize the visible range across multi-day sessions.
+It shows the session’s entire elapsed duration, but cannot recover expired detail:
+hatched older regions have no retained spans, and empty regions are not proof of
+idleness. Use 1-minute through 1-hour windows or Full run, and **Jump to Live** to
+resume following. Panning, zooming and selecting an operation hold the historical
+view stable while events arrive. Expanded operations sort by completion time, with
+ongoing work at the bottom in start order. Scrolling up pauses automatic scrolling.
+Rows remain virtualized, and reorder animations respect reduced-motion preferences.
 
 Native item timestamps are used where Codex supplies them. Child history and
 background processes have a passive polling fallback; sampled boundaries can lag.
@@ -135,8 +147,7 @@ log database to show request preparation, **Waiting for model**, reasoning/respo
 output, and generated tool calls. Counts show observed model requests within retained
 history. Codex flushes these logs asynchronously, so phases may be backfilled after
 a delay while retaining their original timestamps. They do not distinguish provider
-queueing, network latency, and
-GPU compute. Unsupported or missing telemetry remains explicitly unavailable;
+queueing, network latency, and GPU compute. Unsupported or missing telemetry remains explicitly unavailable;
 monitoring never resumes a child agent or changes Codex logging configuration.
 
 Recording continues with the browser closed and retains up to 24 hours, bounded to

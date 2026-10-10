@@ -31,9 +31,9 @@ try{
  await new Promise(r=>setTimeout(r,300));
  const anchor=await page.$eval(list,n=>{const row=[...n.querySelectorAll('.trace-span-row')].sort((a,b)=>parseFloat(a.style.top)-parseFloat(b.style.top)).find(r=>parseFloat(r.style.top)>=n.scrollTop);return{id:row.dataset.span,offset:parseFloat(row.style.top)-n.scrollTop,scroll:n.scrollTop}});
  await send([span('earlier-finish',-288000,-286000)]);const after=await page.$eval(list,(n,id)=>{const row=n.querySelector(`[data-span="${id}"]`);return{offset:parseFloat(row.style.top)-n.scrollTop,gap:n.scrollHeight-n.clientHeight-n.scrollTop}},anchor.id);assert.equal(after.offset,anchor.offset,'history anchor jumped on reordered update');assert(after.gap>50,'update forced the reader back to live');
- await page.click('.monitor-toolbar .quiet-button');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent==='Live · following');assert((await bottom())<2,'Live did not restore following');
+ await page.click('.monitor-toolbar .quiet-button[title]');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent==='Live · following');assert((await bottom())<2,'Live did not restore following');
  await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);await page.evaluate(()=>window.motions=[]);await send([{...open[4],end:now-50,status:'completed'}]);assert.equal(await page.evaluate(()=>window.motions.length),0,'reduced-motion preference was ignored');
  // Inspection pauses the scroll, while the common time axis still advances.
- await page.click('.trace-span-row[data-span="newest-open"] .trace-operation');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent.includes('scroll paused'));assert.match(await page.$eval('.inspector-heading',n=>n.textContent),/newest-open/);
+ await page.click('.trace-span-row[data-span="newest-open"] .trace-operation');await page.waitForFunction(()=>document.querySelector('.monitor-connection').textContent.includes('History'));assert.match(await page.$eval('.inspector-heading',n=>n.textContent),/newest-open/);
  assert.deepEqual(errors,[]);console.log('PASS live trace: completion order, five concurrent spans, animated identity-preserving reorder, live scroll, manual pause/anchor, resume, and reduced motion');
 }finally{await browser.close();}
