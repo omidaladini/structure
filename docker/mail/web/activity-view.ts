@@ -9,8 +9,8 @@ const labels:Record<Category,string>={llm:'Model output',tool:'Tool / command',a
 const color:Record<Category,string>={llm:'model',tool:'tool',agent:'agent',user:'input',waiting:'idle',error:'error',unknown:'unknown'};
 const elapsed=(s:TraceSpan,now:number)=>timingDuration(s,now)??0;
 const spanDuration=(s:TraceSpan,now:number)=>isPoint(s)?'Event':duration(elapsed(s,now));
-// Open operations sort after every completed operation; no predicted times.
-const executionOrder=(a:TraceSpan,b:TraceSpan)=>(a.end??Infinity)-(b.end??Infinity)||a.start-b.start||a.id.localeCompare(b.id);
+// Open operations come first, newest first; completed work follows by finish time.
+const executionOrder=(a:TraceSpan,b:TraceSpan)=>(b.end??Infinity)-(a.end??Infinity)||b.start-a.start||b.id.localeCompare(a.id);
 const ROW_HEIGHT=46;
 const modelCount=(spans:TraceSpan[])=>spans.filter(s=>s.metadata.modelRequest).length;
 const toolCount=(spans:TraceSpan[])=>new Set(spans.filter(s=>s.metadata.toolCall).map(s=>s.metadata.operationId||s.id)).size;
@@ -54,9 +54,9 @@ export class ActivityView {
     new ResizeObserver(()=>this.schedule()).observe(this.chart);new ResizeObserver(()=>this.panel.style.setProperty('--toolbar-height',toolbar.offsetHeight+'px')).observe(toolbar);matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{this.cachedMinimap='';this.schedule();});
     // Input pauses following before the browser scrolls. Scroll events also catch
     // scrollbar dragging; our own writes are recorded separately below.
-    this.panel.addEventListener('wheel',event=>{if(!event.ctrlKey&&event.deltaY<0)this.pauseFollow();},{passive:true});
+    this.panel.addEventListener('wheel',event=>{if(!event.ctrlKey&&event.deltaY>0)this.pauseFollow();},{passive:true});
     this.panel.addEventListener('touchmove',()=>this.pauseFollow(),{passive:true});
-    this.panel.addEventListener('keydown',event=>{if(['ArrowUp','PageUp','Home'].includes(event.key))this.pauseFollow();});
+    this.panel.addEventListener('keydown',event=>{if(['ArrowDown','PageDown','End'].includes(event.key))this.pauseFollow();});
     this.panel.addEventListener('scroll',()=>this.observeScroll(this.panel),{passive:true});
     this.chart.addEventListener('wheel',event=>{if(!event.ctrlKey)return;event.preventDefault();const track=(event.target as HTMLElement).closest('.trace-track')||this.views.values().next().value?.track||this.chart;const rect=track.getBoundingClientRect();this.zoom(event.deltaY>0?1.3:1/1.3,Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width)));},{passive:false});
     setInterval(()=>{if(!this.visible||document.hidden)return;this.tick();if(++this.counter%5===0&&this.end===null)this.schedule();},1000);
@@ -72,7 +72,7 @@ export class ActivityView {
   hide(){this.visible=false;this.panel.hidden=true;}
   private follows(){return this.end===null&&this.following;}
   private pauseFollow(){if(!this.following)return;this.following=false;this.followRequested=false;this.tick();}
-  private observeScroll(el:HTMLElement){const previous=this.scrollPositions.get(el);if(previous!==undefined&&el.scrollTop<previous-1)this.pauseFollow();this.scrollPositions.set(el,el.scrollTop);}
+  private observeScroll(el:HTMLElement){const previous=this.scrollPositions.get(el);if(previous!==undefined&&el.scrollTop>previous+1)this.pauseFollow();this.scrollPositions.set(el,el.scrollTop);}
   private scrollTo(el:HTMLElement,top:number){el.scrollTop=top;this.scrollPositions.set(el,el.scrollTop);}
   private selectSpan(id:string){this.pauseFollow();if(this.end===null)this.end=this.now();this.selected=id;this.inspectRequested=true;this.schedule();}
   private sessionBounds(){const now=this.now(),starts=[...this.agents.values()].map(a=>a.start);return {start:Math.min(...starts,...[...this.spans.values()].map(s=>s.start),now),end:now};}
@@ -157,7 +157,7 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
     bar.style.left=hit;bar.style.width=`max(10px, calc(${right} - ${left}))`;ink.style.left=`calc(${left} - ${hit})`;ink.style.width=`max(1px, calc(${right} - ${left}))`;bar.style.setProperty('--bar-color',`var(--activity-${color[displayCategory(s)]})`);bar.classList.toggle('point-event',s.end===s.start);
   }
   private render(){if(!this.visible)return;
-    const explicitFollow=this.followRequested;let followPage=explicitFollow;this.followRequested=false;
+    const explicitFollow=this.followRequested;this.followRequested=false;
     const anchorEl=[...this.views.values()].find(v=>v.el.getBoundingClientRect().bottom>this.panel.getBoundingClientRect().top);const anchor=anchorEl?.el.getBoundingClientRect().top;
     const all=[...this.spans.values()].filter(s=>!s.metadata.duplicateOf);this.empty.hidden=!!all.length;
     const ids=new Set<string>();
@@ -176,33 +176,30 @@ ${this.agents.get(s.agentId)?.name||s.agentId} · Turn ${s.turnId||'unavailable'
       const changed=items.length!==v.items.length||items.some((s,i)=>s.id!==v!.items[i]?.id);
       const positions=new Map<string,number>();if(changed&&!v.detail.hidden)for(const [id,row] of v.rows)positions.set(id,row.getBoundingClientRect().top);
       v.items=items;const groups=new Map<string,TraceSpan[]>();for(const item of items){const key=item.turnId||'unassigned';if(!groups.has(key))groups.set(key,[]);groups.get(key)!.push(item);}
-      const entries:TraceRow[]=[];for(const [turnId,group] of [...groups].sort((a,b)=>Math.min(...a[1].map(s=>s.start))-Math.min(...b[1].map(s=>s.start)))){const contextId=agent.id+'/'+turnId;entries.push({id:'context/'+contextId,turnId,label:turnId==='unassigned'?'Unassigned context':'Turn '+turnId.slice(-8),count:group.length});if(!this.contexts.has(contextId))entries.push(...group.map(span=>({id:span.id,span})));}
+      const entries:TraceRow[]=[];for(const [turnId,group] of [...groups].sort((a,b)=>Math.min(...b[1].map(s=>s.start))-Math.min(...a[1].map(s=>s.start)))){const contextId=agent.id+'/'+turnId;entries.push({id:'context/'+contextId,turnId,label:turnId==='unassigned'?'Unassigned context':'Turn '+turnId.slice(-8),count:group.length});if(!this.contexts.has(contextId))entries.push(...group.map(span=>({id:span.id,span})));}
       v.entries=entries;v.list.style.setProperty('--list-height',entries.length*ROW_HEIGHT+'px');
       if(!v.detail.hidden){
-        if(this.follows())this.scrollTo(v.list,v.list.scrollHeight);
+        if(this.follows())this.scrollTo(v.list,0);
         else if(oldAnchor){const index=entries.findIndex(s=>s.id===oldAnchor);if(index>=0)this.scrollTo(v.list,index*ROW_HEIGHT+oldOffset);}
         if(this.focusRow){const index=entries.findIndex(e=>e.id===this.focusRow);if(index>=0){this.scrollTo(v.list,index*ROW_HEIGHT-ROW_HEIGHT);this.focusRow=null;}}
         this.renderRows(v,positions);
-        if(changed&&this.follows())followPage=true;
       }
     }
     for(const [id,v] of this.views)if(!ids.has(id)){v.el.remove();this.views.delete(id);}
-    this.note.textContent=`The minimap covers the full session; empty areas have no recorded spans${this.dropped?' and hatched history has no retained detail':''}. Completed operations sort by finish time; ongoing operations stay at the bottom, newest last. Live follows new work; scroll up or select a span to pause. Timing source, precision and inferred boundaries are shown in details. Output lifecycle markers do not measure provider compute. Point events have no execution duration. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
+    this.note.textContent=`The minimap covers the full session; empty areas have no recorded spans${this.dropped?' and hatched history has no retained detail':''}. Completed operations sort by finish time; ongoing operations stay at the top, newest first. Live follows new work; scroll down or select a span to pause. Timing source, precision and inferred boundaries are shown in details. Output lifecycle markers do not measure provider compute. Point events have no execution duration. Up to 24 hours / 8,000 spans retained, with a bounded journal size.${this.dropped?' '+this.dropped+' older spans evicted.':''}`;
     this.renderInspector();this.tick();
     if(this.inspectRequested&&innerWidth<1200){
       // Explicit inspection owns this scroll. Applying the pre-render anchor
       // afterwards would immediately undo the navigation.
       this.inspectRequested=false;this.inspector.scrollIntoView({block:'start'});
       this.scrollPositions.set(this.panel,this.panel.scrollTop);
-    }else if(this.follows()&&followPage){
-      // Follow the last expanded trace, keeping the inspector out of the scroll
-      // target. Each expanded agent independently follows its own open work.
-      const target=[...this.views.values()].filter(v=>!v.detail.hidden).at(-1)?.list||this.lanes;
-      const bottom=target.getBoundingClientRect().bottom-this.panel.getBoundingClientRect().top;
-      const top=this.panel.scrollTop+bottom-this.panel.clientHeight+24;
-      // New events may advance the page, but must not pull a reader back up
-      // from below the list. Only an explicit Live/expand action may do that.
-      this.scrollTo(this.panel,explicitFollow?top:Math.max(this.panel.scrollTop,top));
+    }else if(this.follows()&&explicitFollow){
+      // Only explicit Live/expand actions move the outer page. Streaming updates
+      // follow the top inside each list without pulling the page away from readers.
+      const target=[...this.views.values()].find(v=>!v.detail.hidden)?.list||this.lanes;
+      const top=this.panel.scrollTop+target.getBoundingClientRect().top-this.panel.getBoundingClientRect().top;
+      const inset=this.axis.getBoundingClientRect().height+Number.parseFloat(getComputedStyle(this.panel).getPropertyValue('--toolbar-height'))+16;
+      this.scrollTo(this.panel,Math.max(0,top-inset));
     }else if(anchor!==undefined&&anchorEl?.el.isConnected)this.scrollTo(this.panel,this.panel.scrollTop+anchorEl.el.getBoundingClientRect().top-anchor);
     this.inspectRequested=false;
   }
