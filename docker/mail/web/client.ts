@@ -1,3 +1,4 @@
+import {chatEntries,reasoningText,activityFailed} from './chat-activity.js';
 import {ImageComposer,renderImages,imageIds} from './images.js';
 import { ActivityView } from './activity-view.js';
 import { marked } from 'marked';
@@ -77,6 +78,7 @@ function markdown(el: HTMLElement, text: string) {
 }
 const itemViews = new Map<string, HTMLElement>();
 const turnViews = new Map<string, HTMLElement>();
+const stripViews = new Map<string, HTMLDetailsElement>();
 function activity(item: Item) {
   const labels: Record<string,string> = { reasoning:'Thoughts', commandExecution:'Ran a command', fileChange:'Updated files', mcpToolCall:'Used a tool', dynamicToolCall:'Used a tool', collabAgentToolCall:'Coordinated with an agent', subAgentActivity:'Agent activity', webSearch:'Searched the web', contextCompaction:'Conversation condensed', imageView:'Viewed an image', imageGeneration:'Generated an image', sleep:'Waiting', hookPrompt:'Workspace context' };
   let label = labels[item.type] || item.type.replace(/[A-Z]/g, s => ' ' + s.toLowerCase());
@@ -84,7 +86,7 @@ function activity(item: Item) {
   if (item.type === 'commandExecution') label = item.command?.split('\n')[0]?.slice(0, 100) || label;
   let detail = '';
   if (item.type === 'commandExecution') detail = [item.command,item.aggregatedOutput].filter(Boolean).join('\n\n');
-  else if (item.type === 'reasoning') detail = (item.summary || []).join('\n\n');
+  else if (item.type === 'reasoning') detail = reasoningText(item);
   else if (item.type === 'mcpToolCall') {
     const result = item.result?.content?.map((part: any) => part.type === 'text' ? part.text : `[${part.type}]`).join('\n') || '';
     detail = [item.arguments && Object.keys(item.arguments).length ? 'Input\n' + JSON.stringify(item.arguments,null,2) : '', result, item.error?.message].filter(Boolean).join('\n\n');
@@ -94,6 +96,7 @@ function activity(item: Item) {
     detail = [item.prompt,...Object.entries(item.agentsStates || {}).map(([id,state]:[string,any]) => `${agentName(threads.get(id))}: ${state.status}${state.message ? '\n' + state.message : ''}`)].filter(Boolean).join('\n\n');
   }
   else if (item.type === 'subAgentActivity') { label = `${agentName(threads.get(item.agentThreadId))} · ${item.kind}`; detail = item.agentPath || ''; }
+  else if (item.type === 'dynamicToolCall') { label=item.tool||label;detail=[item.arguments?JSON.stringify(item.arguments,null,2):'',...(item.contentItems||[]).filter((p:any)=>p.type==='inputText').map((p:any)=>p.text)].filter(Boolean).join('\n\n'); }
   else if (item.type === 'fileChange') detail = (item.changes || []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n\n');
   else detail = JSON.stringify(item.result || item.contentItems || item.prompt || item.arguments || item, null, 2);
   return { label, detail };
@@ -104,7 +107,7 @@ function renderItem(item: Item, parent: HTMLElement, key: string) {
   const conversational = ['userMessage', 'agentMessage', 'plan', 'imageGeneration', 'imageView'].includes(item.type);
   if (!el) {
     if (conversational) el = element('article', 'message ' + (item.type === 'userMessage' ? 'user' : 'assistant'));
-    else { el=element('div','tool-item');const details=element('details','activity');details.append(element('summary'),element('pre'));el.append(details); }
+    else { el=element('div','tool-item');const details=element('details','activity');details.append(element('summary'),element('pre'));details.open=parent.classList.contains('strip-content');el.append(details); }
     el.dataset.id = item.id; itemViews.set(key, el);
   }
   if (item.type === 'userMessage') {
@@ -119,7 +122,7 @@ function renderItem(item: Item, parent: HTMLElement, key: string) {
   else {
     const { label, detail } = activity(item);
     const summary = el.querySelector('summary')!;
-    const status = item.status === 'inProgress' ? 'Running' : item.status === 'failed' || item.error || (item.exitCode != null && item.exitCode !== 0) ? 'Failed' : item.status === 'completed' ? 'Done' : '';
+    const status = item.status === 'inProgress' ? 'Running' : activityFailed(item) ? 'Failed' : item.status === 'completed' ? 'Done' : '';
     const duration = typeof item.durationMs === 'number' ? `${(item.durationMs / 1000).toFixed(1)}s` : '';
     const signature = JSON.stringify([label,status,duration]);
     if (el.dataset.summary !== signature) {
@@ -143,24 +146,62 @@ function renderItem(item: Item, parent: HTMLElement, key: string) {
   }
   if (el.parentElement !== parent) parent.append(el);
 }
+function renderStrip(items:Item[],parent:HTMLElement,key:string,live:boolean){
+  let strip=stripViews.get(key);
+  if(!strip){
+    strip=element('details','work-strip');strip.dataset.strip=key;
+    const summary=element('summary','strip-summary');summary.append(element('span','strip-spark','✳'),element('span','strip-headline'),element('span','strip-count'),element('span','strip-failures'),element('span','strip-chevron','›'));
+    strip.append(summary,element('div','strip-content'));stripViews.set(key,strip);
+    // Expanding the log is an explicit reading action. Streaming must not drag
+    // the reader back to the bottom while they inspect this text.
+    summary.addEventListener('click',()=>{following=false;});
+  }
+  strip.classList.toggle('live',live);strip.dataset.live=String(live);
+  const latest=items.at(-1)!,headline=latest.type==='reasoning'?reasoningText(latest):activity(latest).label;
+  const label=strip.querySelector<HTMLElement>('.strip-headline')!;
+  if(label.textContent!==headline){
+    const changedItem=label.dataset.item!==latest.id;label.textContent=headline;label.title=headline;label.dataset.item=latest.id;
+    // Animate only when the observed item changes, never on every text token.
+    if(changedItem&&live&&!matchMedia('(prefers-reduced-motion: reduce)').matches)label.animate([{opacity:.3,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],{duration:180,easing:'ease-out'});
+  }
+  strip.querySelector('.strip-count')!.textContent=`${items.length} ${items.length===1?'entry':'entries'}`;
+  const failures=items.filter(activityFailed).length,badge=strip.querySelector<HTMLElement>('.strip-failures')!;badge.hidden=!failures;badge.textContent=`${failures} failed`;
+  strip.querySelector('.strip-spark')!.setAttribute('aria-label',live?'In progress':'Recorded activity');
+  const content=strip.querySelector<HTMLElement>('.strip-content')!,keep=new Set(items.map(i=>i.id));
+  for(const item of items)renderItem(item,content,`${key.split('/strip/')[0]}:${item.id}`);
+  for(const child of [...content.children] as HTMLElement[])if(child.dataset.id&&!keep.has(child.dataset.id))child.remove();
+  if(strip.parentElement!==parent)parent.append(strip);
+  return strip;
+}
 let renderedThread: string | null = null;
 function render() {
   scheduled = false;
   const thread = threadView();
   const viewing = selected || mainId;
   if (renderedThread !== viewing) {
-    renderedThread = viewing; messages.replaceChildren(); turnViews.clear(); itemViews.clear(); following = true;
+    renderedThread = viewing; messages.replaceChildren(); turnViews.clear(); itemViews.clear(); stripViews.clear(); following = true;
   }
-  const keepTurns = new Set<string>();
+  const keepTurns = new Set<string>(),keepStrips=new Set<string>(),keepItems=new Set<string>();
+  let liveStrip=false;
   for (const [turnIndex, turn] of (thread?.turns || []).entries()) {
     keepTurns.add(turn.id);
     let block = turnViews.get(turn.id);
     if (!block) { block = element('section','turn'); turnViews.set(turn.id,block); }
     // Inserting before the next sibling retains DOM nodes and open tool details.
     if (messages.children[turnIndex] !== block) messages.insertBefore(block, messages.children[turnIndex] || null);
-    const keep = new Set<string>();
-    for (const item of turn.items || []) { const key = `${turn.id}:${item.id}`; keep.add(item.id); renderItem(item, block, key); }
-    for (const node of [...block.children] as HTMLElement[]) if (node.dataset.id && !keep.has(node.dataset.id)) node.remove();
+    const entries=chatEntries(turn.items||[]),keep=new Set<HTMLElement>();
+    for(const [index,entry] of entries.entries()){
+      let node:HTMLElement;
+      if(entry.type==='message'){
+        const key=`${turn.id}:${entry.id}`;keepItems.add(key);renderItem(entry.item,block,key);node=itemViews.get(key)!;
+      }else{
+        const key=`${turn.id}/strip/${entry.id}`;keepStrips.add(key);for(const item of entry.items)keepItems.add(`${turn.id}:${item.id}`);
+        const live=turn.status==='inProgress'&&turn===thread?.turns.at(-1)&&index===entries.length-1;
+        liveStrip ||= live;node=renderStrip(entry.items,block,key,live);
+      }
+      keep.add(node);if(block.children[index]!==node)block.insertBefore(node,block.children[index]||null);
+    }
+    for(const node of [...block.children] as HTMLElement[])if((node.dataset.id||node.dataset.strip)&&!keep.has(node))node.remove();
     if (turn.plan?.length) {
       let plan = block.querySelector('.turn-plan');
       if (!plan) { plan = element('div','turn-plan'); block.append(plan); }
@@ -174,9 +215,11 @@ function render() {
     }
   }
   for (const [id, node] of turnViews) if (!keepTurns.has(id)) { node.remove(); turnViews.delete(id); }
+  for(const [key,node] of stripViews)if(!keepStrips.has(key)){node.remove();stripViews.delete(key);}
+  for(const [key,node] of itemViews)if(!keepItems.has(key)){node.remove();itemViews.delete(key);}
   $('welcome').hidden = !!thread?.turns.some(t => t.items.length);
   const active = activeTurn(thread);
-  $('working').hidden = !active && thread?.status?.type !== 'active';
+  $('working').hidden = liveStrip || (!active && thread?.status?.type !== 'active');
   $('working').lastElementChild!.textContent = agentName(thread) + ' is working';
   $('view-heading').hidden = !selected || selected === mainId;
   $('view-name').textContent = agentName(thread);
