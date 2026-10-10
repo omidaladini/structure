@@ -121,7 +121,11 @@ to inspect individual operations, including overlapping commands, file edits,
 searches, public model output, messages, waits, and errors. Select a span for its
 input/output preview, timing source, exit code, turn, and agent relationships.
 Use 1-minute through 1-hour windows or Full run, pan and zoom (also Ctrl-wheel),
-and return to Live whenever you want. Expanded rows are virtualized for long runs.
+and return to Live whenever you want. Expanded operations sort by completion time,
+with ongoing work at the bottom in start order. Live follows the newest rows;
+scroll up or inspect a span to pause following, then press Live to resume. Reorders
+animate briefly and respect reduced-motion preferences. Expanded rows are virtualized
+for long runs.
 
 Native item timestamps are used where Codex supplies them. Child history and
 background processes have a passive polling fallback; sampled boundaries can lag.
