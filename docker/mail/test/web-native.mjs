@@ -9,11 +9,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const root = '/tmp/structure-web-native';
 await mkdir(root, {recursive:true});
 await mkdir(root + '/home', {recursive:true});
-await writeFile(root+'/home/config.toml', `model="test-model"\nmodel_provider="mock"\n[model_providers.mock]\nname="Mock"\nbase_url="http://127.0.0.1:3981/v1"\nwire_api="responses"\nrequires_openai_auth=false\n`);
+const expectedModel=process.env.TEST_DEFAULT_MODEL==='1'?'gpt-6-astra':'test-model';
+await writeFile(root+'/home/config.toml', `${process.env.TEST_DEFAULT_MODEL==='1'?'':'model="test-model"\n'}model_provider="mock"\n[model_providers.mock]\nname="Mock"\nbase_url="http://127.0.0.1:3981/v1"\nwire_api="responses"\nrequires_openai_auth=false\n`);
 let calls = 0, toolProbes = 0, mailProbe = false, mailboxInstructionsSeen = false;
 const model=http.createServer(async(req,res)=>{
   let raw=''; for await(const c of req)raw+=c;
   if(!req.url.includes('/responses')){res.end('{}');return;}
+  assert.equal(JSON.parse(raw).model,expectedModel);
   const n = ++calls;
   if (raw.includes('Your Structure mailbox is codex.')) mailboxInstructionsSeen = true;
   if (process.env.TEST_MAIL === '1' && !mailProbe && raw.includes('STRUCTURE_MAILBOX_MCP_PROBE')) {

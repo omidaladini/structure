@@ -261,7 +261,10 @@ async function main() {
   }
   // Remote TUI new-thread requests use the client home's defaults, not only
   // app-server argv. This is the app-specific Docker home, never host Codex.
+  const { config } = await rpc.call('config/read', { includeLayers: false, cwd: process.cwd() });
   await rpc.call('config/batchWrite', { edits: [
+    // Seed a default for older app homes too; preserve explicit model choices.
+    ...(!config.model ? [{ keyPath: 'model', value: 'gpt-6-astra', mergeStrategy: 'replace' }] : []),
     { keyPath: 'approval_policy', value: 'never', mergeStrategy: 'replace' },
     { keyPath: 'sandbox_mode', value: 'danger-full-access', mergeStrategy: 'replace' },
   ], reloadUserConfig: true });

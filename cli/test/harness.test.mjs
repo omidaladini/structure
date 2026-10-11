@@ -140,6 +140,7 @@ test('setup selects login and shared mounts, verifies files, and preserves failu
     const seeded = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_APP:'sample', TEST_HARNESS:'codex'});
     assert.equal(seeded.status, 0, seeded.stderr);
     assert.match(await readFile(join(root, 'codex/apps/sample/config.toml'), 'utf8'), /cli_auth_credentials_store = "file"/);
+    assert.match(await readFile(join(root, 'codex/apps/sample/config.toml'), 'utf8'), /^model = "gpt-6-astra"/);
     await writeFile(join(root, 'codex/apps/sample/config.toml'), '# keep my settings\n');
     const preserved = capture(root, join(repo, 'cli/src/commands/setup.ts'), 'setup', [], {TEST_APP:'sample', TEST_HARNESS:'codex'});
     assert.equal(preserved.status, 0, preserved.stderr);

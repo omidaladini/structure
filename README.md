@@ -4,6 +4,8 @@ A CLI tool for running Claude Code, Codex, and OpenCode in isolated Docker conta
 
 Each harness runs with its automatic approval mode inside the container: Claude uses `--dangerously-skip-permissions`, Codex uses `--dangerously-bypass-approvals-and-sandbox`, and OpenCode uses `--auto`.
 
+Codex defaults to `gpt-6-astra`. New app homes receive this setting automatically; older homes without a model setting receive it when Codex starts. Explicit model settings and saved conversations retain their selected model.
+
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) (v22+)

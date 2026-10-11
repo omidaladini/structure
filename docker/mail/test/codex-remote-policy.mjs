@@ -8,9 +8,10 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const require=createRequire('/usr/local/lib/structure/mail/package.json');
 const pty=require('node-pty');
 const root='/tmp/remote-policy';await mkdir(root,{recursive:true});
-await writeFile(root+'/config.toml','model="test-model"\nmodel_provider="mock"\n[tui]\nscreen_reader_detection_done=true\n[projects."/app"]\ntrust_level="trusted"\n[model_providers.mock]\nname="Mock"\nbase_url="http://127.0.0.1:3981/v1"\nwire_api="responses"\nrequires_openai_auth=false\n');
+const expectedModel=process.env.TEST_DEFAULT_MODEL==='1'?'gpt-6-astra':'test-model';
+await writeFile(root+'/config.toml',(process.env.TEST_DEFAULT_MODEL==='1'?'':'model="test-model"\n')+'model_provider="mock"\n[tui]\nscreen_reader_detection_done=true\n[projects."/app"]\ntrust_level="trusted"\n[model_providers.mock]\nname="Mock"\nbase_url="http://127.0.0.1:3981/v1"\nwire_api="responses"\nrequires_openai_auth=false\n');
 let calls=0,thread=null,tui,output='';
-const model=http.createServer(async(req,res)=>{for await(const _ of req){}const n=++calls;const item={type:'message',id:'msg'+n,role:'assistant',status:'completed',content:[{type:'output_text',text:'POLICY_TEST_DONE',annotations:[]}]};const response={id:'resp'+n,object:'response',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:5,total_tokens:15}};res.setHeader('content-type','text/event-stream');for(const e of [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}])res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);res.end();});
+const model=http.createServer(async(req,res)=>{let raw='';for await(const chunk of req)raw+=chunk;assert.equal(JSON.parse(raw).model,expectedModel);const n=++calls;const item={type:'message',id:'msg'+n,role:'assistant',status:'completed',content:[{type:'output_text',text:'POLICY_TEST_DONE',annotations:[]}]};const response={id:'resp'+n,object:'response',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:5,total_tokens:15}};res.setHeader('content-type','text/event-stream');for(const e of [{type:'response.created',response:{...response,status:'in_progress',output:[]}},{type:'response.output_item.added',output_index:0,item},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response}])res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);res.end();});
 await new Promise(r=>model.listen(3981,'127.0.0.1',r));
 const env={...process.env,CODEX_HOME:root,TERM:'xterm-256color',STRUCTURE_CODEX_ENDPOINT:'ws://127.0.0.1:4545',STRUCTURE_CODEX_SOCKET:root+'/state.sock'};
 const server=spawn('node',['/usr/local/lib/structure/mail/dist/codex-engine.mjs'],{cwd:'/app',env,stdio:'inherit'});
@@ -33,12 +34,14 @@ try{
   const list=await rpc('thread/list',{limit:10});const id=thread?.id||list.data[0].id;
   await until(async()=>{const r=await rpc('thread/read',{threadId:id,includeTurns:true});thread=r.thread;return thread.turns.length>beforeTurns && thread.turns.at(-1)?.status==='completed'});
   const content=await readFile(thread.path,'utf8');const context=content.split('\n').filter(Boolean).map(l=>JSON.parse(l)).filter(v=>v.type==='turn_context').at(-1).payload;
+  assert.equal(context.model,expectedModel);
   assert.equal(context.approval_policy,'never');assert.equal(context.sandbox_policy.type,'danger-full-access');
   const state=await until(async()=>{const value=await new Promise((resolve,reject)=>http.get({socketPath:root+'/state.sock',path:'/state'},r=>{let s='';r.on('data',d=>s+=d);r.on('end',()=>resolve(JSON.parse(s)))}).on('error',reject));return value.threads.find(t=>t.id===id)?.turns.some(t=>t.status==='completed')?value:null;});
   assert.equal(state.mainId,id,'Temporary internal thread replaced the main conversation');
   assert(state.threads.find(t=>t.id===id)?.turns.some(t=>t.status==='completed'),'Engine missed TUI-created conversation events');
   tui.kill();await sleep(500);tui=null;
  }
+ assert.equal((await readFile(root+'/config.toml','utf8')).match(/^model\s*=\s*"([^"]+)"/m)?.[1],expectedModel);
  await run();console.log('PASS first remote TUI turn uses full Docker permissions');
  await rpc('thread/resume',{threadId:thread.id});
  await rpc('thread/settings/update',{threadId:thread.id,approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false}});

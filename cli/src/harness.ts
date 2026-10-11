@@ -120,7 +120,7 @@ export function harnessForApp(harness: HarnessDescriptor, appName: string): Harn
     ...harness, sharedDirName,
     containerEnv: () => ['-e', 'CODEX_HOME=/home/dev/.codex'],
     mounts, setupMounts: mounts,
-    defaults: () => [{ path: join(home, 'config.toml'), content: 'cli_auth_credentials_store = "file"\n' }],
+    defaults: () => [{ path: join(home, 'config.toml'), content: 'model = "gpt-6-astra"\ncli_auth_credentials_store = "file"\n' }],
     requiredSharedFiles: () => ['config.toml', 'auth.json'].map(file => ({
       path: join(home, file),
       optionalAtLaunch: file === 'auth.json',
