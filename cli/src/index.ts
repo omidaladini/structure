@@ -1,5 +1,5 @@
 import { stopWorkspace, workspaceWeb } from './commands/workspace.js';
-import { runHarness } from './commands/harness.js';
+import { startWorkspace } from './commands/start.js';
 import { getHarness } from './harness.js';
 import { codexApp } from './commands/codex.js';
 import { opencodeApp } from './commands/opencode.js';
@@ -22,7 +22,7 @@ if (!command) {
   ./structure init             - Create ~/.structure/ with config
   ./structure new <app>        - Create new app
   ./structure lib <name>       - Create new library
-  ./structure start <app>      - Start or attach to a persistent workspace
+  ./structure start <app>      - Reattach to live tabs, or start a workspace
   ./structure stop <app>       - Stop the workspace (keep files and history)
   ./structure web <app>        - Show the private Codex chat link
   ./structure run <app>        - Run app (executes run.sh)
@@ -60,7 +60,8 @@ switch (command) {
       console.error('Error: app name required');
       process.exit(1);
     }
-    await runHarness(undefined, name);
+    try { await startWorkspace(name); }
+    catch (error) { console.error(`Error: ${(error as Error).message}`); process.exitCode = 1; }
     break;
   case 'claude':
     if (!name) {

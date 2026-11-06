@@ -181,7 +181,11 @@ remain expandable or readable in the chat. A message sent during work steers the
 ```
 
 Exiting the launcher detaches; workspace services keep running, but selected
-harnesses stop. Starting again attaches to that container and opens the menu.
+harnesses stop. `structure start <app>` first looks for surviving internal Zellij
+sessions and reconnects directly to the original session's tabs and agents, without
+a session chooser. App names must match exactly. If no live session remains, it
+opens the normal workspace menu. Reattachment also works with existing containers
+without rebuilding their images.
 The web page cannot start an agent or keep it alive after its session ends. Rebuilds take effect after an explicit stop and
 new start. Existing foreground containers are left alone and must be stopped
 deliberately before using this lifecycle. Do not stop a workspace with unfinished
