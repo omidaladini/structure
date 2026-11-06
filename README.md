@@ -268,13 +268,13 @@ you are reading. Viewing this tab never fetches
 an agent's inbox, acknowledges a message, or produces a read receipt or viewer
 presence event.
 
-Set `developer_name: Developer` in `~/.structure/config.yaml` to name the developer
-mailbox **Developer** (address `developer`, discoverable through `list_agents`). Older configs
-default to **Developer**. Changing the display name later retains the mailbox's
-original address and history. Press **M** in the Mailbox tab for ASCII options:
+The developer mailbox defaults to **Developer** (address `developer`, discoverable
+through `list_agents`). Set `developer_name` in `~/.structure/config.yaml` to use a
+different name. Changing the display name later retains the mailbox's original
+address and history. Press **M** in the Mailbox tab for ASCII options:
 
 - **K**: keep messages in the developer mailbox and automatically acknowledge them (default).
-- **A**: select an agent with Up/Down and Enter. Forwarded messages arrive **from Developer**,
+- **A**: select an agent with Up/Down and Enter. Forwarded messages arrive **from the configured developer**,
   retain the body, and link to the original through `forwarded_from`. Both copies stay in history.
 - **T**: forward to Telegram, when configured. Messages are acknowledged after delivery.
 - **R**: retry pending Telegram deliveries after a failure. Escape closes the menu.
@@ -442,7 +442,14 @@ Create a new library with:
 
 ## Configuration
 
-`./structure init` creates `~/.structure/config.yaml`:
+`./structure init` creates `~/.structure/config.yaml`. The repository includes
+[config.yaml.example](config.yaml.example) and
+[secrets.yaml.example](secrets.yaml.example) as neutral references. Keep your actual
+settings and credentials in `~/.structure`; repository-root `config.yaml` and
+`secrets.yaml` are also ignored by Git. Cloudflare and Telegram are optional and
+require your own explicit configuration.
+
+Example configuration:
 
 ```yaml
 apps_dir: ~/.structure/apps       # Where apps are stored

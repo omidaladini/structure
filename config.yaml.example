@@ -1,0 +1,17 @@
+# Reference settings for ~/.structure/config.yaml.
+# Run ./structure init to create your local configuration.
+apps_dir: ~/.structure/apps
+libs_dir: ~/.structure/libs
+docker_image: structure:latest
+remote_control: true
+developer_name: Developer
+
+# Optional custom domain for ngrok exposure.
+# ngrok_domain: apps.example.com
+
+# Optional Cloudflare tunnel. Replace the domain and allowed identities with yours.
+# No tunnel is started automatically; see CLOUDFLARE_TUNNEL.md for setup.
+# cloudflare:
+#   zone: example.com
+#   domain: app.example.com
+#   allowed_emails: developer@example.com

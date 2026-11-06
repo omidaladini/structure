@@ -5,3 +5,17 @@ dist/
 .env
 .env.*
 .claude/
+
+# Local configuration and credentials; publish only the .example files.
+/config.yaml
+/secrets.yaml
+/.structure/
+/private/
+
+# Internal planning notes, recovery journals, and conversation exports.
+/*_PLAN.md
+/*_RECOVERY.md
+/*_RESEARCH.md
+/*_AUDIT.md
+/CODEX_IMAGES.md
+/*-mailbox-*.txt

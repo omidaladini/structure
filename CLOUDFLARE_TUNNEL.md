@@ -4,6 +4,11 @@ Structure serves `https://<app>.app.example.com/` through one host-side Cloudfla
 Tunnel, protected by Google login and an explicit email allowlist. Everything is
 configured globally in `~/.structure`. No per-app config is needed.
 
+Cloudflare is optional and has no default domain or allowed identity. The checked-in
+[configuration example](config.yaml.example) and [secrets example](secrets.yaml.example)
+contain placeholders; keep your real settings in `~/.structure/config.yaml` and
+`~/.structure/secrets.yaml`. Setup and exposure require the explicit commands below.
+
 ```sh
 structure tunnel setup    # Provision DNS/Access and install the connector
 structure tunnel start    # Keep this terminal open; Ctrl-C stops exposure
