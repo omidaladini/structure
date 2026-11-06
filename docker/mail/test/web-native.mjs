@@ -133,14 +133,29 @@ try {
   await stop(gateway);gateway=launch('web-server');
   await until(async()=> (await browser('state')).ready);
   await until(async()=> (await local('/state')).threads.find(t=>t.id===id)?.turns[1]?.status==='completed');
-  assert.equal(calls,2);ws.close();
+  assert.equal(calls,2);
   console.log('PASS second client shares thread; gateway restart leaves turn running');
+  // Regression: the terminal switches away from a non-empty web conversation.
+  // Do not rely on turn/started reaching an unsubscribed web client.
+  const {thread: nextThread}=await rpc('thread/start',{cwd:'/app',approvalPolicy:'never',sandbox:'danger-full-access'});
+  await until(async()=> (await local('/state')).mainId===nextThread.id);
+  await rpc('turn/start',{threadId:nextThread.id,input:[{type:'text',text:'Continue in the new terminal conversation',text_elements:[]}]});
+  await until(async()=> {
+    const state=await local('/state');const thread=state.threads.find(t=>t.id===nextThread.id);
+    return state.mainId===nextThread.id&&thread?.turns[0]?.status==='completed'&&thread.turns[0].items.some(i=>i.type==='agentMessage');
+  });
+  assert.equal(calls,3,'Following a terminal conversation must not send another prompt');
+  await local('/prepare-attach',{threadId:id});
+  await rpc('thread/resume',{threadId:id,excludeTurns:true});
+  await until(async()=> {const state=await local('/state');return state.mainId===id&&state.threads.find(t=>t.id===id)?.turns.length===2;});
+  ws.close();
+  console.log('PASS web follows new terminal conversation and resumed history without additional inference');
   await stop(engine);engine=launch('codex-engine');
   const restored=await until(async()=> {const s=await local('/state');return s.ready&&s.threads.find(t=>t.id===id)?.turns.length===2?s:null;});
   assert.equal(restored.mainId,id);
   assert(restored.trace.spans.filter(s=>s.agentId===id).length>=2, 'Activity history lost across engine restart');
   assert.equal(restored.trace.version,2);
-  assert.equal((await browser('send',first)).status,'accepted');assert.equal(calls,2);
+  assert.equal((await browser('send',first)).status,'accepted');assert.equal(calls,3);
   console.log('PASS engine restart restores thread and persistent send identity');
   if (process.env.TEST_MAIL === '1') {
     const admin=JSON.parse(await readFile(env.STRUCTURE_MAIL_ADMIN,'utf8'));

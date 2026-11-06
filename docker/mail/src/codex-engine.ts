@@ -175,7 +175,10 @@ rpc.on('event', (m: any) => {
     activityJournal.ingest(m.method,p,Date.now());
     const thread = { ...bounded(p.thread), turns: threads.get(p.thread.id)?.turns || [] } as Thread;
     threads.set(thread.id, thread);
-    if (!thread.ephemeral && !thread.parentThreadId && thread.cwd === process.cwd() && (!mainId || mainId === thread.id || !threads.get(mainId)?.turns.length)) {
+    // A terminal-created conversation broadcasts thread/started, but its turn
+    // events only reach subscribed clients. Select it immediately so the activity
+    // sampler subscribes; waiting for turn/started leaves the web on the old chat.
+    if (!thread.ephemeral && !thread.parentThreadId && thread.cwd === process.cwd()) {
       mainId = thread.id;
       void exclusive(() => bind(thread)).catch(error => { console.error(error); void shutdown(1); });
     }
@@ -319,7 +322,8 @@ const server = http.createServer(async (req, res) => {
         if (id) {
           const { thread } = await rpc.call('thread/read', { threadId: id });
           if (thread.cwd !== process.cwd() || thread.parentThreadId) throw new Error('Not a main conversation in this workspace');
-          await hydrate(id, true);
+          const selected = await hydrate(id, true);
+          await bind(selected);
           await rpc.call('thread/settings/update', { threadId: id, approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
         }
         return { ready: true };
