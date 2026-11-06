@@ -1,7 +1,8 @@
-import { readFile, writeFile, access, mkdir } from 'fs/promises';
+import { readFile, writeFile, access, mkdir, mkdtemp } from 'fs/promises';
 import { dirname, join } from 'path';
 import { spawn, execSync } from 'child_process';
 import { homedir, tmpdir } from 'os';
+import type { MailboxConfig } from './config.js';
 import type { HarnessDescriptor } from './harness.js';
 
 // On Linux, return `-e HOST_UID=... -e HOST_GID=...` so the container entrypoint
@@ -149,9 +150,10 @@ export async function ensureHarnessSharedFiles(harness: HarnessDescriptor, forLa
 export interface WorkspaceFiles {
   workspaceYaml: string;
   packageJson: string;
+  mailboxConfig?: string;
 }
 
-export async function generateWorkspaceFiles(appName: string, libs: MountedLib[]): Promise<WorkspaceFiles> {
+export async function generateWorkspaceFiles(appName: string, libs: MountedLib[], mailbox?: MailboxConfig): Promise<WorkspaceFiles> {
   const packages = [
     `apps/${appName}`,
     ...libs.map(l => `libs/${l.name}`)
@@ -179,7 +181,13 @@ export async function generateWorkspaceFiles(appName: string, libs: MountedLib[]
   const packageJson = join(tmpdir(), `structure-${appName}-package.json`);
   await writeFile(packageJson, JSON.stringify(rootPkg, null, 2));
 
-  return { workspaceYaml, packageJson };
+  let mailboxConfig: string | undefined;
+  if (mailbox) {
+    const directory = await mkdtemp(join(tmpdir(), `structure-${appName}-mailbox-`));
+    mailboxConfig = join(directory, 'config.json');
+    await writeFile(mailboxConfig, JSON.stringify(mailbox), { mode: 0o600 });
+  }
+  return { workspaceYaml, packageJson, mailboxConfig };
 }
 
 export function buildDockerArgs(
@@ -223,6 +231,10 @@ export function buildDockerArgs(
       if (process.env[ev]) args.push('-e', `${ev}=${process.env[ev]}`);
     }
     if (harness.settingsTargetPath) args.push('-e', `STRUCTURE_SETTINGS_TARGET=${harness.settingsTargetPath}`);
+  }
+
+  if (workspaceFiles.mailboxConfig) {
+    args.push('-v', `${workspaceFiles.mailboxConfig}:/structure-staging/mailbox.json:ro`);
   }
 
   // Mount app

@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import stringWidth from "string-width";
-export type Message = {id: string; ordinal: string; sender: string; recipient: string; body: string; created_at: string; ack_at: string | null};
+export type Message = {id: string; ordinal: string; sender: string; recipient: string; body: string; created_at: string; ack_at: string | null; forwarded_from?: string | null};
 const segmenter = new Intl.Segmenter();
 export function wrap(text: string, width: number) {
   const rows: string[] = [];
@@ -47,10 +47,10 @@ export class MailView {
     for (const m of this.messages) {
       retained.add(m.id);
       if (this.filter && m.sender !== this.filter && m.recipient !== this.filter) continue;
-      const signature = JSON.stringify([width, m.sender, m.recipient, m.created_at, m.ack_at, m.body]);
+      const signature = JSON.stringify([width, m.sender, m.recipient, m.created_at, m.ack_at, m.body, m.forwarded_from]);
       let cached = this.cache.get(m.id);
       if (cached?.signature !== signature) {
-        const heading = `${new Date(m.created_at).toLocaleTimeString()}  ${m.sender} -> ${m.recipient}  [${m.ack_at ? "acknowledged" : "pending"}]`;
+        const heading = `${new Date(m.created_at).toLocaleTimeString()}  ${m.sender} -> ${m.recipient}  [${m.ack_at ? "acknowledged" : "pending"}]${m.forwarded_from ? " [forwarded]" : ""}`;
         cached = {signature, rows: [
           `\x1b[1;38;5;183m${wrap(heading, width - 2)[0]}\x1b[0m`,
           ...wrap(m.body, width - 4).map(row => "  " + row), "",

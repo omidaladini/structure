@@ -1,3 +1,5 @@
+import { DeveloperMenu, routingLabel } from "./developer-menu.js";
+import type { DeveloperSettings } from "./developer.js";
 import { monitorInput } from "./monitor-input.js";
 import { MailView, wrap, type Message } from "./monitor-view.js";
 import { context, rpc, errorText } from "./common.js";
@@ -12,6 +14,8 @@ if (!ctx) {
   process.exit(0);
 }
 const view = new MailView();
+const menu = new DeveloperMenu();
+let developer: DeveloperSettings | undefined, saving = false;
 let agents: any[] = [], error = "", busy = false, dirty = false, closed = false;
 let previous: string[] = [];
 async function draw() {
@@ -47,17 +51,22 @@ async function draw() {
       : "No pending mail"));
     lines.push("\x1b[38;5;60m" + "─".repeat(width - 1) + "\x1b[0m");
     lines.push(...body);
+    if (menu.open && developer) {
+      lines.splice(0, lines.length, ...menu.lines(developer, agents, height - 2).slice(0, height - 2).map(fit));
+    }
     while (lines.length < height - 2) lines.push("");
     lines.push(
       fit(
         error
           ? `Connection: ${error}`
-          : "Read-only view · viewing does not acknowledge messages",
+          : saving ? "Saving..." : developer
+            ? `${developer.label}: ${routingLabel(developer)} | [M] settings [4] inbox`
+            : "Viewing does not acknowledge agent messages",
       ),
     );
     lines.push(
       fit(
-        "Wheel/Arrows PgUp/PgDn scroll | End live | 0 all 1 Claude 2 Codex 3 OpenCode",
+        menu.open ? "Telegram setup: telegram.bot_token + telegram.chat_id in secrets.yaml" : "M settings | 0 all 1 Claude 2 Codex 3 OpenCode 4 developer | Arrows/PgUp/PgDn",
       ),
     );
     let text = "";
@@ -98,11 +107,13 @@ async function refresh() {
   if (refreshing || closed) return;
   refreshing = true;
   try {
-    const [latest, list] = await Promise.all([
+    const [latest, list, settings] = await Promise.all([
       rpc<Message[]>(ctx!, "history", { limit: 100 }),
       rpc<any[]>(ctx!, "list_agents"),
+      rpc<DeveloperSettings>(ctx!, "developer_settings"),
     ]);
     agents = list;
+    developer = settings;
     if (view.follow && !loadingOlder) oldestReached = false;
     view.merge(latest, view.follow && !loadingOlder);
     error = "";
@@ -110,6 +121,7 @@ async function refresh() {
   finally { refreshing = false; void draw(); }
 }
 function scroll(lines: number) {
+  if (menu.open) return;
   const atTop = view.offset === 0;
   view.move(lines);
   if (lines < 0 && atTop) void older(-lines);
@@ -118,6 +130,26 @@ function scroll(lines: number) {
 if (process.stdin.isTTY) process.stdin.setRawMode(true);
 const input = monitorInput(key => {
   if (key.ctrl && key.name === "c") return;
+  if (menu.open && developer) {
+    if (saving) return;
+    const action = menu.key(key, developer, agents);
+    if (action) {
+      saving = true;
+      void (async () => {
+        try {
+          if ('retry' in action) await rpc(ctx!, 'retry_developer_mail');
+          else developer = await rpc(ctx!, 'configure_developer', action);
+          menu.choosingAgent = false;
+          error = '';
+        } catch (e) { error = errorText(e); }
+        finally { saving = false; void draw(); }
+      })();
+    }
+    void draw();
+    return;
+  }
+  if (key.name === 'm' && developer) { menu.open = true; void draw(); return; }
+  if (key.name === '4' && developer) { view.select(developer.id); void draw(); return; }
   const page = Math.max(3, (process.stdout.rows || 24) - 6);
   if (key.name === "up") scroll(-1);
   else if (key.name === "down") scroll(1);

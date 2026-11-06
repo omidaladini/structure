@@ -3,7 +3,7 @@ import { launchWorkspace, webPort } from './workspace.js';
 import { access, stat } from 'fs/promises';
 import { join } from 'path';
 import { HARNESSES, harnessForApp, seedHarnessFiles, type HarnessDescriptor } from '../harness.js';
-import { loadConfig } from '../config.js';
+import { loadConfig, loadMailboxConfig } from '../config.js';
 import {
   findDocker,
   getPortForApp,
@@ -61,7 +61,7 @@ export async function runHarness(harness: HarnessDescriptor | undefined, name: s
 
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
-  const workspaceFiles = await generateWorkspaceFiles(name, libs);
+  const workspaceFiles = await generateWorkspaceFiles(name, libs, loadMailboxConfig(config));
   await ensureAppDirs(appDir, mountedHarness);
   const hostPort = getPortForApp(name);
   const image = appConfig.image || config.docker_image;

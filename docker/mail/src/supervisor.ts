@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, writeFile, chmod, open, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, chmod, open, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,10 @@ const socket = join(dir, "mail.sock"),
 const cfg = join(dir, "daemon.json"),
   adminFile = join(dir, "launcher.json"),
   monitorFile = join(dir, "monitor.json");
-await writeFile(cfg, JSON.stringify({ socket, admin, monitor }), {
+let mailbox = {};
+try { mailbox = JSON.parse(await readFile('/structure-staging/mailbox.json', 'utf8')); }
+catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+await writeFile(cfg, JSON.stringify({ socket, admin, monitor, mailbox }), {
   mode: 0o600,
 });
 await writeFile(adminFile, JSON.stringify({ socket, token: admin }), {

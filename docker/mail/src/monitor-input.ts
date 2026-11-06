@@ -8,11 +8,13 @@ export function monitorInput(keypress: (key: Key) => void, scroll: (lines: numbe
   emitKeypressEvents(keyboard);
   keyboard.on("keypress", (_, key) => key && keypress(key));
   let pending = Buffer.alloc(0);
+  let escapeTimer: ReturnType<typeof setTimeout> | undefined;
   const wheel = (button: number, press: boolean) => {
     const code = button & 0x43;
     if (press && (code === 64 || code === 65)) scroll(code === 64 ? -3 : 3);
   };
   return (data: Buffer) => {
+    clearTimeout(escapeTimer);
     pending = Buffer.concat([pending, data]);
     while (pending.length) {
       const esc = pending.indexOf(27);
@@ -36,6 +38,15 @@ export function monitorInput(keypress: (key: Key) => void, scroll: (lines: numbe
       }
       keyboard.write(pending.subarray(0, 1));
       pending = pending.subarray(1);
+    }
+    // Escape is also the prefix of mouse/arrow sequences. Give fragmented
+    // input time to arrive, then emit a standalone Escape for the menu.
+    if (pending.length === 1 && pending[0] === 27) {
+      escapeTimer = setTimeout(() => {
+        pending = Buffer.alloc(0);
+        keypress({ name: 'escape', sequence: '\x1b' });
+      }, 250);
+      escapeTimer.unref();
     }
   };
 }

@@ -1,12 +1,14 @@
 import pg from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { mailboxConfig, initDeveloper, developerSettings, routeDeveloper, wakeRecipient, type MailboxConfig } from "./developer.js";
 export const hash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 const name = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/);
 const uuid = z.string().uuid();
 export class Store {
-  constructor(public pool: pg.Pool) {}
+  config: z.output<typeof mailboxConfig>;
+  constructor(public pool: pg.Pool, config: MailboxConfig = {}) { this.config = mailboxConfig.parse(config); }
   async init() {
     await this.pool.query(`
  CREATE TABLE IF NOT EXISTS agents (id text PRIMARY KEY, label text NOT NULL, harness text NOT NULL, next_seq bigint NOT NULL DEFAULT 0, active_run uuid);
@@ -16,6 +18,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS wake_state (agent text PRIMARY KEY REFERENCES agents(id), generation bigint NOT NULL DEFAULT 0, notified bigint NOT NULL DEFAULT 0, attempts int NOT NULL DEFAULT 0, due timestamptz NOT NULL DEFAULT now(), claimed_until timestamptz, run uuid);
  INSERT INTO agents(id,label,harness) VALUES ('claude','Claude','claude'),('codex','Codex','codex'),('opencode','OpenCode','opencode') ON CONFLICT DO NOTHING;
  `);
+    await initDeveloper(this);
   }
   async tx<T>(fn: (client: pg.PoolClient) => Promise<T>) {
     const c = await this.pool.connect();
@@ -48,6 +51,7 @@ export class Store {
       const row = (
         await c.query("SELECT * FROM agents WHERE id=$1 FOR UPDATE", [a.agent])
       ).rows[0];
+      if (row.harness === "developer") throw new Error("Developer mailbox cannot register an agent");
       const live = await c.query(
         "SELECT id FROM agent_runs WHERE id=$1 AND lease_until>now() AND state<>'offline'",
         [row.active_run],
@@ -112,11 +116,16 @@ export class Store {
     return { ok: true };
   }
   async list() {
+    const developer = await developerSettings(this);
     return (
       await this.pool.query(
         `SELECT a.id,a.label,a.harness,CASE WHEN r.lease_until>now() THEN r.state ELSE 'offline' END AS status,CASE WHEN w.attempts>=3 AND EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) THEN COALESCE(r.error,'Wake retry limit reached; mail retained') ELSE r.error END AS delivery_error,CASE WHEN r.lease_until>now() THEN r.target->>'adapter' END AS wake_adapter,(SELECT count(*)::int FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) AS pending FROM agents a LEFT JOIN agent_runs r ON a.active_run=r.id LEFT JOIN wake_state w ON w.agent=a.id ORDER BY a.id`,
       )
-    ).rows;
+    ).rows.map(a => a.id === developer.id ? {
+      ...a, status: developer.mode === 'keep' ? 'auto-ack' : 'forwarding',
+      routing: developer.mode, forwarding_to: developer.target,
+      delivery_error: developer.delivery_error,
+    } : a);
   }
   async send(caller: any, input: unknown) {
     const a = z
@@ -150,8 +159,9 @@ export class Store {
           throw new Error(
             "Idempotency key already used for a different message",
           );
-        return { id: prior.id, status: "queued", duplicate: true };
+        return { id: prior.id, status: prior.ack_at ? "acknowledged" : "queued", duplicate: true };
       }
+      const route = (await c.query("SELECT * FROM developer_mailbox WHERE agent=$1 FOR SHARE", [a.recipient])).rows[0];
       const target = (
         await c.query(
           "UPDATE agents SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq",
@@ -183,12 +193,12 @@ export class Store {
           a.idempotency_key,
         ],
       );
-      await c.query(
-        `INSERT INTO wake_state(agent,generation,due) VALUES($1,$2,now()+interval '400 milliseconds') ON CONFLICT(agent) DO UPDATE SET generation=$2, attempts=0,due=now()+interval '400 milliseconds'`,
-        [a.recipient, target.next_seq],
-      );
-      await c.query("SELECT pg_notify('structure_mail',$1)", [a.recipient]);
-      return { id, status: "queued", duplicate: false };
+      let status = "queued";
+      if (route) status = await routeDeveloper(c, route, {
+        id, body: a.body,
+      });
+      else await wakeRecipient(c, a.recipient, target.next_seq);
+      return { id, status, duplicate: false };
     });
   }
   async get(caller: any, input: unknown) {
@@ -201,7 +211,7 @@ export class Store {
     return this.tx(async (c) => {
       const rows = (
         await c.query(
-          "SELECT id,sender,recipient,body,seq,created_at,reply_to FROM messages WHERE recipient=$1 AND ack_at IS NULL AND seq>$2 ORDER BY seq LIMIT $3",
+          "SELECT id,sender,recipient,body,seq,created_at,reply_to,forwarded_from FROM messages WHERE recipient=$1 AND ack_at IS NULL AND seq>$2 ORDER BY seq LIMIT $3",
           [caller.agent, a.after, a.limit],
         )
       ).rows;
@@ -245,7 +255,7 @@ export class Store {
       .parse(input);
     return (
       await this.pool.query(
-        "SELECT ordinal,id,sender,recipient,body,created_at,reply_to,ack_at FROM messages WHERE ($1::bigint IS NULL OR ordinal<$1) ORDER BY ordinal DESC LIMIT $2",
+        "SELECT ordinal,id,sender,recipient,body,created_at,reply_to,ack_at,forwarded_from FROM messages WHERE ($1::bigint IS NULL OR ordinal<$1) ORDER BY ordinal DESC LIMIT $2",
         [a.before, a.limit],
       )
     ).rows;

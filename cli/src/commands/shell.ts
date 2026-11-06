@@ -1,6 +1,6 @@
 import { access } from 'fs/promises';
 import { join } from 'path';
-import { loadConfig } from '../config.js';
+import { loadConfig, loadMailboxConfig } from '../config.js';
 import {
   findDocker,
   getPortForApp,
@@ -47,7 +47,7 @@ export async function shellApp(name: string): Promise<void> {
   // Otherwise start a new container
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
-  const workspaceFiles = await generateWorkspaceFiles(name, libs);
+  const workspaceFiles = await generateWorkspaceFiles(name, libs, loadMailboxConfig(config));
   await ensureAppDirs(appDir);
   const hostPort = getPortForApp(name);
   const image = appConfig.image || config.docker_image;

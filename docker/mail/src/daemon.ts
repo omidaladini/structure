@@ -4,14 +4,17 @@ import pg from "pg";
 import { dirname } from "node:path";
 import { flushLifecycle } from "./lifecycle.js";
 import { Store } from "./store.js";
+import { configureDeveloper, developerSettings, retryTelegram, type MailboxConfig } from "./developer.js";
+import { deliverTelegram } from "./telegram.js";
 import { senderNotice, errorText } from "./common.js";
 export async function serve(
   socket: string,
   admin: string,
   monitor: string,
   pool: pg.Pool,
+  config: MailboxConfig = {},
 ) {
-  const store = new Store(pool);
+  const store = new Store(pool, config);
   await store.init();
   const server = http.createServer(async (req, res) => {
     try {
@@ -33,7 +36,10 @@ export async function serve(
       } else if (token === monitor) {
         if (op === "history") result = await store.history(args);
         else if (op === "list_agents") result = await store.list();
-        else throw new Error("Monitor is read-only");
+        else if (op === "developer_settings") result = await developerSettings(store);
+        else if (op === "configure_developer") result = await configureDeveloper(store, args);
+        else if (op === "retry_developer_mail") result = await retryTelegram(store);
+        else throw new Error("Monitor is read-only except for developer mailbox settings");
       } else {
         const caller = await store.caller(
           token,
@@ -147,7 +153,16 @@ export async function serve(
     finally { flushing = false; }
   }, 1000);
   lifecycleTimer.unref();
-  server.once("close", () => clearInterval(lifecycleTimer));
+  let delivering = false;
+  const deliveryTimer = setInterval(async () => {
+    if (delivering) return;
+    delivering = true;
+    try { await deliverTelegram(store); }
+    catch { /* Durable claims and queued messages survive failures. */ }
+    finally { delivering = false; }
+  }, 1000);
+  deliveryTimer.unref();
+  server.once("close", () => { clearInterval(lifecycleTimer); clearInterval(deliveryTimer); });
   return { server, store };
 }
 if (process.argv[1]?.endsWith("/daemon.mjs")) {
@@ -161,7 +176,7 @@ if (process.argv[1]?.endsWith("/daemon.mjs")) {
   pool.on("error", (error) =>
     console.error("Mailbox database connection:", error.message),
   );
-  const { server } = await serve(cfg.socket, cfg.admin, cfg.monitor, pool);
+  const { server } = await serve(cfg.socket, cfg.admin, cfg.monitor, pool, cfg.mailbox);
   const stop = () => {
     server.close(() => {
       void pool.end().then(() => process.exit(0));

@@ -49,6 +49,7 @@ export async function init(): Promise<void> {
   const appsDir = await prompt('Apps directory', defaultAppsDir);
   const libsDir = await prompt('Libs directory', defaultLibsDir);
   const dockerImage = await prompt('Docker image', 'structure:latest');
+  const developerName = await prompt('Developer name (mailbox)', 'Developer');
   const ngrokDomain = await prompt('ngrok domain (optional, press enter to skip)');
 
   // Create directories
@@ -65,6 +66,7 @@ apps_dir: ${appsDir}
 libs_dir: ${libsDir}
 docker_image: ${dockerImage}
 remote_control: true
+developer_name: ${JSON.stringify(developerName)}
 `;
 
   if (ngrokDomain) {
@@ -84,6 +86,10 @@ remote_control: true
 ngrok:
   authtoken: your-ngrok-authtoken
   password: your-basic-auth-password
+# Optional: enable Telegram forwarding in the Mailbox tab
+# telegram:
+#   bot_token: "123456:your-bot-token"
+#   chat_id: "123456789"
 `
     );
   }

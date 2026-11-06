@@ -29,7 +29,7 @@ const descriptions: Record<string, string> = {
   unregister_agent: "Mark your mailbox offline, retaining pending mail.",
   list_agents: "List workspace recipients, availability, and pending counts.",
   send_message:
-    "Persist a message for another workspace agent. Use reply_to when replying and reuse idempotency_key only for retries.",
+    "Persist a message for a workspace agent or the developer mailbox. Use reply_to when replying and reuse idempotency_key only for retries.",
   get_messages:
     "Read your unacknowledged messages, oldest first. Notifications contain only sender names; retrieve the actual messages here.",
   ack_messages:

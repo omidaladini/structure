@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readlink, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import ts from 'typescript';
 
@@ -73,7 +73,7 @@ function capture(root, module, name, args = [], extra = {}) {
   return {...result, argv: line ? JSON.parse(line.slice(5)) : undefined};
 }
 
-test('Claude --once preserves baseline argv apart from batch TTY allocation', async () => {
+test('Claude --once preserves baseline argv apart from batch TTY allocation and mailbox config', async () => {
   const root = await fixture();
   try {
     const baseline = join(root, 'baseline');
@@ -97,6 +97,12 @@ test('Claude --once preserves baseline argv apart from batch TTY allocation', as
           const mailEnv=after.argv.indexOf('STRUCTURE_MAIL_APP=sample');
           assert(mailEnv>0);
           after.argv.splice(mailEnv-1,2);
+          const mailboxMount = after.argv.findIndex(a => a.endsWith(':/structure-staging/mailbox.json:ro'));
+          assert(mailboxMount > 0);
+          const mailboxFile = after.argv[mailboxMount].split(':')[0];
+          assert.deepEqual(JSON.parse(await readFile(mailboxFile, 'utf8')), { developer_name: 'Developer' });
+          after.argv.splice(mailboxMount - 1, 2);
+          await rm(dirname(mailboxFile), { recursive: true });
           assert.deepEqual(after.argv, before.argv);
         }
       }
@@ -286,4 +292,32 @@ test('fresh Codex and OpenCode homes launch without host setup, including native
     await assert.rejects(readFile(join(root, 'codex/apps/sample/auth.json')), {code:'ENOENT'});
     await assert.rejects(readFile(join(root, 'opencode/auth.json')), {code:'ENOENT'});
   } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+
+test('developer name and Telegram credentials use a private config mount, not command arguments', async () => {
+  const root = await fixture();
+  let mounted;
+  try {
+    await config(root);
+    await writeFile(join(root, 'config.yaml'), (await readFile(join(root, 'config.yaml'), 'utf8')) + 'developer_name: Alex\n');
+    await writeFile(join(root, 'secrets.yaml'), 'telegram:\n  bot_token: "123:secret-test-token"\n  chat_id: "-456"\n');
+    const result = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp', [['--version']]);
+    assert.equal(result.status, 0, result.stderr);
+    const mount = result.argv.find(arg => arg.endsWith(':/structure-staging/mailbox.json:ro'));
+    assert(mount);
+    mounted = mount.split(':')[0];
+    assert.deepEqual(JSON.parse(await readFile(mounted, 'utf8')), { developer_name: 'Alex', telegram: { bot_token: '123:secret-test-token', chat_id: '-456' } });
+    assert.equal((await stat(mounted)).mode & 0o777, 0o600);
+    assert.equal((await stat(dirname(mounted))).mode & 0o777, 0o700);
+    assert(!JSON.stringify(result.argv).includes('secret-test-token'));
+    await writeFile(join(root, 'secrets.yaml'), 'telegram:\n  bot_token: "123:secret-test-token"\n');
+    const invalid = capture(root, join(repo, 'cli/src/commands/codex.ts'), 'codexApp', [['--version']]);
+    assert.notEqual(invalid.status, 0);
+    assert.match(invalid.stderr, /telegram.bot_token and telegram.chat_id/);
+    assert(!invalid.stderr.includes('secret-test-token'));
+  } finally {
+    if (mounted) await rm(dirname(mounted), { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
+  }
 });

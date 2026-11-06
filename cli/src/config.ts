@@ -21,6 +21,7 @@ export interface Config {
   ngrok_domain?: string;
   remote_control: boolean;
   cloudflare?: Record<string, unknown>;
+  developer_name: string;
 }
 
 export interface Secrets {
@@ -87,6 +88,7 @@ export function loadConfig(): Config {
   const parsed = parseYaml(readFileSync(configPath, 'utf-8'));
 
   const config: Config = {
+    developer_name: developerName(parsed.developer_name),
     apps_dir: expandTilde(parsed.apps_dir as string),
     libs_dir: expandTilde(parsed.libs_dir as string),
     docker_image: (parsed.docker_image as string) || 'structure:latest',
@@ -133,4 +135,29 @@ ngrok:
       password: ngrok.password,
     },
   };
+}
+
+export interface MailboxConfig {
+  developer_name: string;
+  telegram?: { bot_token: string; chat_id: string };
+}
+
+function developerName(value: unknown): string {
+  if (value === undefined) return 'Developer';
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 80 || /[\x00-\x1f\x7f-\x9f]/.test(value))
+    throw new Error('developer_name must be a name of 1 to 80 characters');
+  return value.trim();
+}
+
+export function loadMailboxConfig(config: Config): MailboxConfig {
+  const path = join(STRUCTURE_HOME, 'secrets.yaml');
+  const telegram = existsSync(path) ? parseYaml(readFileSync(path, 'utf8')).telegram as Record<string, unknown> | undefined : undefined;
+  const result: MailboxConfig = { developer_name: config.developer_name };
+  if (telegram?.bot_token || telegram?.chat_id) {
+    if (typeof telegram.bot_token !== 'string' || !/^\d+:[A-Za-z0-9_-]+$/.test(telegram.bot_token) ||
+        typeof telegram.chat_id !== 'string' || !/^(?:-?\d+|@[A-Za-z0-9_]+)$/.test(telegram.chat_id))
+      throw new Error('Set both telegram.bot_token and telegram.chat_id in secrets.yaml');
+    result.telegram = { bot_token: telegram.bot_token, chat_id: telegram.chat_id };
+  }
+  return result;
 }

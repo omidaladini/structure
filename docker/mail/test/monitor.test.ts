@@ -35,3 +35,11 @@ test("rapid navigation clamps at bounds and resumes live following only on End",
   view.merge([message(10)]); assert.deepEqual(view.layout(80, 8), before);
   view.end(); view.merge([message(11)]); assert(view.follow); assert(view.offset > 1);
 });
+
+test("standalone Escape closes menus without needing a second keystroke", async () => {
+  const keys: string[] = [];
+  const input = monitorInput(key => keys.push(key.name || ''), () => {});
+  input(Buffer.from('\x1b'));
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.deepEqual(keys, ['escape']);
+});

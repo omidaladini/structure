@@ -262,11 +262,42 @@ Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, 
 closes all three harnesses and returns to the launcher. Escape cancels the prefix.
 The **Mailbox** tab shows live communications with sender, recipient, time, body,
 and acknowledgement status. The mouse wheel, Up/Down, and Page Up/Down scroll; End returns to live
-updates. Keys 1/2/3 filter a conversation by harness, and 0 shows everyone.
+updates. Keys 1/2/3 filter a conversation by harness, 4 shows the developer mailbox, and 0 shows everyone.
 Scrolling up at the beginning loads older messages. Refreshes preserve the message
 you are reading. Viewing this tab never fetches
 an agent's inbox, acknowledges a message, or produces a read receipt or viewer
 presence event.
+
+Set `developer_name: Developer` in `~/.structure/config.yaml` to name the developer
+mailbox **Developer** (address `developer`, discoverable through `list_agents`). Older configs
+default to **Developer**. Changing the display name later retains the mailbox's
+original address and history. Press **M** in the Mailbox tab for ASCII options:
+
+- **K**: keep messages in the developer mailbox and automatically acknowledge them (default).
+- **A**: select an agent with Up/Down and Enter. Forwarded messages arrive **from Developer**,
+  retain the body, and link to the original through `forwarded_from`. Both copies stay in history.
+- **T**: forward to Telegram, when configured. Messages are acknowledged after delivery.
+- **R**: retry pending Telegram deliveries after a failure. Escape closes the menu.
+
+Routing is saved per workspace in Postgres and applies to new messages. Previously
+queued Telegram deliveries keep their destination. Auto-acknowledgement means the
+mail was retained or forwarded; it does not mean the developer read it.
+To enable Telegram, add the following optional section to `~/.structure/secrets.yaml`
+before launching the workspace, then choose **T** in the Mailbox tab:
+
+```yaml
+telegram:
+  bot_token: "123456:your-bot-token"
+  chat_id: "123456789"
+```
+
+The bot must be able to send to that chat (for a private chat, start the bot first).
+Only these mailbox settings are passed through a private, read-only config file;
+Telegram tokens do not appear in launch arguments or mailbox responses. Long messages
+are split into plain-text parts using Telegram's [sendMessage API](https://core.telegram.org/bots/api#sendmessage).
+Failed deliveries remain pending, retry up to three attempts per part, and show an
+error in the Mailbox tab. Delivery progress survives restarts. Telegram has no
+idempotency key: a lost response or a crash after sending can duplicate a part.
 
 Each managed interactive harness starts with the `structure_mail` MCP configured.
 Claude loads its six mailbox tools upfront once connected, without a tool-search lookup.
@@ -419,6 +450,7 @@ libs_dir: ~/.structure/libs       # Where shared libraries are stored
 docker_image: structure:latest    # Docker image name (default)
 ngrok_domain: app.example.com     # Optional — custom domain for expose
 remote_control: true              # Open a resumable remote session by default
+developer_name: Developer              # Developer mailbox display name
 ```
 
 Every `structure claude <app>` starts a named remote session (default name
