@@ -80,7 +80,7 @@ test('Claude --once preserves baseline argv apart from batch TTY allocation and 
     await mkdir(join(baseline, 'commands'), {recursive:true});
     await writeFile(join(baseline, 'package.json'), '{"type":"module"}');
     for (const file of ['config', 'docker', 'commands/claude']) {
-      const source = execFileSync('git', ['show', `0f39a0d:cli/src/${file}.ts`], {cwd:repo, encoding:'utf8'});
+      const source = execFileSync('git', ['show', `c0d474c:cli/src/${file}.ts`], {cwd:repo, encoding:'utf8'});
       const output = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.ESNext}}).outputText;
       await writeFile(join(baseline, file + '.js'), output);
     }
