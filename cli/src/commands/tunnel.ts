@@ -6,6 +6,10 @@ import { CloudflareAPI, inspectCloudflare, provision, verifyAccess, dnsChanges, 
 import { ensureBinary } from '../tunnel/binary.js';
 import { appRoutes } from '../tunnel/router.js';
 import { runForeground } from '../tunnel/runtime.js';
+import { readMcpConfig } from '../mcp/config.js';
+import { knownMcpApp, verifyMcpConfig } from '../mcp/cloudflare.js';
+import { projectDiscovery } from '../mcp/discovery.js';
+import { WorkspaceSource } from '../mcp/source.js';
 import { listApps, formatAppList } from '../tunnel/list.js';
 
 async function readState(path:string): Promise<TunnelState | undefined> {
@@ -32,7 +36,7 @@ async function lock(directory:string): Promise<() => Promise<void>> {
   let file;
   try { file = await open(path, 'wx', 0o600); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`Tunnel setup/start already owns ${path}. If a previous process crashed, confirm it has stopped and remove that lock file.`);
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`Tunnel setup/start already owns ${path}. Stop only the existing tunnel command with Ctrl-C, then run structure mcp tunnel. Agents and Zellij tabs keep running. If the tunnel process crashed, confirm it has stopped before removing the stale lock.`);
     throw error;
   }
   await file.writeFile(String(process.pid));
@@ -40,7 +44,7 @@ async function lock(directory:string): Promise<() => Promise<void>> {
   return () => rm(path, {force:true});
 }
 
-export async function tunnel(args:string[]): Promise<void> {
+export async function tunnel(args:string[], discoverMcp = false): Promise<void> {
   const [action, ...flags] = args;
   if (action === '--help' || action === 'help') {
     console.log(`Usage: structure tunnel setup [--migrate-ngrok] [--reconcile-access]\n       structure tunnel start\n       structure tunnel list [--all]\n\nGlobal config.yaml section:\n${CONFIG_EXAMPLE}\nStore cloudflare.api_token in secrets.yaml (mode 600), or set CLOUDFLARE_API_TOKEN.\nSetup requires an existing Google identity provider and an active wildcard edge certificate.\nList checks local app ports without accessing Cloudflare or changing the running tunnel.\n--reconcile-access replaces only this app\'s policy attachments with the configured Google/email allowlist; account-level reusable policies are preserved.\nSee README for account setup and scoped API token permissions.`);
@@ -73,12 +77,17 @@ export async function tunnel(args:string[]): Promise<void> {
     console.log('Checking Cloudflare zone, Google login, certificate coverage, and existing routes…');
     const inventory = await inspectCloudflare(api, settings);
     abort.signal.throwIfAborted();
+    const mcpFile = join(directory, 'mcp.json');
+    const mcpConfig = await readMcpConfig(mcpFile);
+    if (mcpConfig && !previous) throw new Error('MCP configuration exists without its tunnel state; restore state.json.');
+    if (previous) await verifyMcpConfig(api,mcpConfig,settings,previous,inventory);
+    const browserInventory = {...inventory,apps:inventory.apps.filter(app=>!knownMcpApp(app,mcpConfig))};
     if (action === 'setup') {
       // Finish local installation before publishing routes. Downloads are pinned
       // and validated; neither cloudflared nor any app is started by setup.
       await ensureBinary(STRUCTURE_HOME, true, abort.signal);
       abort.signal.throwIfAborted();
-      await provision(api, settings, inventory, previous, state => saveState(path, state), flags.includes('--migrate-ngrok'), flags.includes('--reconcile-access'));
+      await provision(api, settings, browserInventory, previous, state => saveState(path, state), flags.includes('--migrate-ngrok'), flags.includes('--reconcile-access'));
       console.log(`Configured *.${settings.domain} with Google access for ${settings.emails.join(', ')}.`);
       console.log('Run structure tunnel start in a terminal to make apps reachable.');
     } else {
@@ -86,7 +95,7 @@ export async function tunnel(args:string[]): Promise<void> {
       if (previous.domain !== settings.domain || previous.zoneId !== inventory.zone.id || previous.accountId !== inventory.zone.account.id || previous.teamName !== inventory.teamName) {
         throw new Error('Tunnel configuration/account changed. Run structure tunnel setup.');
       }
-      if (namespaceApps(settings, inventory.apps).some(app => app.id !== previous.accessId)) throw new Error('An overlapping Access application exists. Resolve it before starting this tunnel.');
+      if (namespaceApps(settings, browserInventory.apps).some(app => app.id !== previous.accessId)) throw new Error('An overlapping Access application exists. Resolve it before starting this tunnel.');
       await verifyAccess(api, settings, previous, inventory.providerId);
       const changes = dnsChanges(settings, inventory.records, previous.tunnelId, false);
       if (changes.length || !inventory.records.some(r => r.name === `*.${settings.domain}` && r.type === 'CNAME' && r.proxied && r.content === `${previous.tunnelId}.cfargotunnel.com`)) {
@@ -94,7 +103,12 @@ export async function tunnel(args:string[]): Promise<void> {
       }
       const binary = await ensureBinary(STRUCTURE_HOME, false, abort.signal);
       for (const [name, port] of routes) console.log(`  https://${name}.${settings.domain}/ -> 127.0.0.1:${port}`);
-      process.exitCode = await runForeground(binary, directory, previous, config.apps_dir, abort.signal);
+      const refresh = discoverMcp ? projectDiscovery(api,settings,previous,config.apps_dir,mcpFile,new WorkspaceSource(config.apps_dir)) : undefined;
+      if (refresh) {
+        console.log('Discovering live projects. Add the desired URLs to ChatGPT once, using OAuth.');
+        await refresh();
+      }
+      process.exitCode = await runForeground(binary, directory, previous, config.apps_dir, abort.signal, refresh);
     }
   } catch (error) {
     if (abort.signal.aborted) process.exitCode = 130;

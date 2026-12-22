@@ -24,6 +24,7 @@ keybinds clear-defaults=true {
         bind "1" { GoToTab 1; SwitchToMode "locked"; }
         bind "2" { GoToTab 2; SwitchToMode "locked"; }
         bind "3" { GoToTab 3; SwitchToMode "locked"; }
+        bind "5" { GoToTab 5; SwitchToMode "locked"; }
         bind "4" { GoToTab 4; SwitchToMode "locked"; }
         bind "Left" { GoToPreviousTab; SwitchToMode "locked"; }
         bind "Right" { GoToNextTab; SwitchToMode "locked"; }

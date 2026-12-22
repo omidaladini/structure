@@ -26,8 +26,12 @@ export function wrapHarness(entry) {
 }
 
 export function allLayout(config, cwd) {
-  return `layout {\n${[...config.entries, {name:'mailbox',label:'Mailbox',command:['node','/usr/local/lib/structure/mail/dist/monitor.mjs']}].map((entry, index) => {
-    const command = (entry.name === 'mailbox' ? entry.command : wrapHarness(entry)) || ['node', '-e', `console.log(${JSON.stringify(setupMessage(entry, config.app))})`];
+  const panels = [
+    {name:'mailbox',label:'Mailbox',command:['node','/usr/local/lib/structure/mail/dist/monitor.mjs']},
+    {name:'observe',label:'Observe',command:['node','/usr/local/lib/structure/mail/dist/observe-panel.mjs']},
+  ];
+  return `layout {\n${[...config.entries,...panels].map((entry, index) => {
+    const command = (panels.includes(entry) ? entry.command : wrapHarness(entry)) || ['node', '-e', `console.log(${JSON.stringify(setupMessage(entry, config.app))})`];
     return `    tab name=${quote(entry.label)}${index === 0 ? ' focus=true' : ''} {
         pane size=1 borderless=true { plugin location="file:/usr/local/lib/structure/structure-ui.wasm" { role "spacer"; }; }
         pane split_direction="vertical" {
@@ -36,7 +40,7 @@ export function allLayout(config, cwd) {
                 pane size=1 borderless=true {
                     plugin location="file:/usr/local/lib/structure/structure-ui.wasm" { app ${quote(clean(config.app))}; }
                 }
-                pane name=${quote(`${clean(config.app)} / ${entry.label}  |  Ctrl+Y: 1/2/3/4 tabs, q menu`)} command=${quote(command[0])} close_on_exit=false focus=true {
+                pane name=${quote(`${clean(config.app)} / ${entry.label}  |  Ctrl+Y: 1/2/3/4/5 tabs, q menu`)} command=${quote(command[0])} close_on_exit=false focus=true {
                     cwd ${quote(cwd)}
                     ${command.length > 1 ? `args ${command.slice(1).map(quote).join(' ')}` : ''}
                 }

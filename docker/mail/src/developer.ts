@@ -48,7 +48,7 @@ export async function initDeveloper(store: Store) {
     }
     let id = store.config.developer_name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-    if (!id) id = 'developer';
+    if (!id || id === 'chatgpt') id = 'developer';
     if (!/^[a-z]/.test(id)) id = ('dev-' + id).slice(0, 40);
     if ((await c.query("SELECT 1 FROM agents WHERE id=$1", [id])).rowCount) id = 'dev-' + randomUUID().slice(0, 8);
     await c.query("INSERT INTO agents(id,label,harness) VALUES($1,$2,'developer')", [id, store.config.developer_name]);
@@ -92,12 +92,12 @@ export async function routeDeveloper(c: pg.PoolClient, route: { agent: string; m
     return 'queued';
   }
   if (route.mode === 'agent') {
-    const target = (await c.query('UPDATE agents SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq', [route.target])).rows[0];
+    const target = (await c.query('UPDATE agents SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq,harness', [route.target])).rows[0];
     await c.query(`INSERT INTO messages(id,sender,sender_run,recipient,body,seq,reply_to,idempotency_key,forwarded_from)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$7)`,
       [randomUUID(), route.agent, randomUUID(), route.target, message.body,
         target.next_seq, message.id, 'structure-forward:' + message.id]);
-    await wakeRecipient(c, route.target, target.next_seq);
+    if (target.harness !== 'external') await wakeRecipient(c, route.target, target.next_seq);
   }
   await c.query('UPDATE messages SET ack_at=now() WHERE id=$1', [message.id]);
   return route.mode === 'keep' ? 'acknowledged' : 'forwarded';

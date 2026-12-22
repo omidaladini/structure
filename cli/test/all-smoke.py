@@ -76,10 +76,10 @@ def check_image(image):
             assert inside(f'cat /tmp/{name}.cwd').stdout.strip() == '/app'
         zellij = 'set -- /tmp/structure-all-*/sockets; export ZELLIJ_SOCKET_DIR="$1"; unset ZELLIJ ZELLIJ_SESSION_NAME; '
         tabs = json.loads(inside(zellij + 'zellij action list-tabs --json --state').stdout)
-        assert [tab['name'] for tab in tabs] == ['Claude', 'Codex', 'OpenCode', 'Mailbox'], tabs
+        assert [tab['name'] for tab in tabs] == ['Claude', 'Codex', 'OpenCode', 'Mailbox', 'Observe'], tabs
         panes = json.loads(inside(zellij + 'zellij action list-panes --json').stdout)
         terminals = [pane for pane in panes if not pane['is_plugin']]
-        assert len(terminals) == 4
+        assert len(terminals) == 5
         assert all(p['pane_x'] == 1 and p['pane_columns'] == 118 and p['pane_y'] == 2 and p['pane_rows'] == 25 for p in terminals), terminals
         # Inset geometry must survive a smaller terminal; only the visible tab resizes.
         output = b''
@@ -120,10 +120,16 @@ def check_image(image):
         drain(0.2)
         os.write(fd, b'2')
         eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>{const t=JSON.parse(s);process.exit(t.some(x=>x.name===\"Codex\"&&x.active)?0:1)})'")
+        os.write(fd, b'\x195')
+        expect('OBSERVE')
+        os.write(fd, b' \x1b[C ')
+        eventually("""psql -d structure_mail -Atc "select peek and watch from observation where observer='claude' and target='codex'" | grep -qx t""")
+        os.write(fd, b' \x1b[D ')
+        eventually("""psql -d structure_mail -Atc "select not peek and not watch from observation where observer='claude' and target='codex'" | grep -qx t""")
         os.write(fd, b'\x194')
         eventually(zellij + "zellij action list-tabs --json --state | node -e 'let s=\"\";process.stdin.on(\"data\",d=>s+=d);process.stdin.on(\"end\",()=>process.exit(JSON.parse(s).some(x=>x.name===\"Mailbox\"&&x.active)?0:1))'")
         expect('MAILBOX')
-        expect('Read-only view')
+        expect('M settings')
         # Exercise the monitor's own scrolling through real Zellij mouse routing.
         inside("psql -d structure_mail -c \"INSERT INTO messages(id,sender,sender_run,recipient,body,seq,idempotency_key) SELECT gen_random_uuid(),'claude',gen_random_uuid(),'codex','SCROLL_PROBE_' || i || chr(10) || repeat('body line' || chr(10),5),i,'scroll-probe-' || i FROM generate_series(1,120) i\"")
         eventually(zellij + "zellij action dump-screen --pane-id 3 | grep -q SCROLL_PROBE_120")
@@ -170,7 +176,7 @@ def check_image(image):
                 break
         else:
             raise AssertionError('Container did not exit')
-        print(image + ': Codex executable, one-cell margins, single-row tabs, resize, purple rounded frame, three harness tabs plus passive Mailbox, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
+        print(image + ': Codex executable, one-cell margins, single-row tabs, resize, purple rounded frame, three harness tabs plus Mailbox and Observe controls, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
     finally:
         subprocess.run(['docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         os.close(fd)

@@ -13,6 +13,7 @@ import { exposeApp } from './commands/expose.js';
 import { init } from './commands/init.js';
 import { build } from './commands/build.js';
 import { execApp } from './commands/exec.js';
+import { mcp } from './commands/mcp.js';
 import { tunnel } from './commands/tunnel.js';
 
 const [command, name] = process.argv.slice(2);
@@ -32,6 +33,8 @@ if (!command) {
   ./structure shell <app>      - Open shell in sandboxed container
   ./structure exec <app> <cmd> - Execute command in container
   ./structure expose <app>     - Expose app via ngrok
+  ./structure mcp access [app] [read-only|collaborator|disabled] - View or change MCP permissions
+  ./structure mcp tunnel      - Serve authenticated MCP endpoints for all live projects
   ./structure tunnel setup    - Configure Cloudflare Tunnel and Google Access
   ./structure tunnel start    - Serve app domains until Ctrl-C (host foreground)
   ./structure tunnel list [--all] - List responding app URLs (or all configured apps)
@@ -47,6 +50,10 @@ switch (command) {
       if (!name) throw new Error('App name required');
       await (command === 'web' ? workspaceWeb(name) : stopWorkspace(name));
     } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+    break;
+  case 'mcp':
+    try { await mcp(process.argv.slice(3)); }
+    catch (error) { console.error(`Error: ${(error as Error).message}`); process.exitCode = 1; }
     break;
   case 'tunnel':
     try { await tunnel(process.argv.slice(3)); }

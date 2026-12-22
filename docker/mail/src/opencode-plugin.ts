@@ -1,3 +1,4 @@
+import { publish } from "./activity.js";
 import { context, rpc } from "./common.js";
 export default async function mailPlugin({ client }: any) {
   if (!process.env.STRUCTURE_MAIL_CONTEXT) return {};
@@ -62,6 +63,9 @@ export default async function mailPlugin({ client }: any) {
     await rpc(ctx, "register_agent");
     await rpc(ctx, "state", { state: "idle", target: { session, adapter: "opencode-api" } });
   };
+  const assistants = new Set<string>();
+  const messages = new Set<string>();
+  const tools = new Map<string,string>();
   return {
     "tool.execute.after": async (input: any, output: { output: string }) => {
       if (!session || input.sessionID !== session || waiting) return;
@@ -96,12 +100,38 @@ export default async function mailPlugin({ client }: any) {
           await rpc(ctx, "state", { state: "starting" });
           return;
         }
-        if (props.sessionID !== session) return;
+        if (session && event.type === "message.updated" && props.info?.sessionID === session && props.info.role === "assistant") {
+          assistants.add(props.info.id);
+          if (assistants.size > 512) assistants.delete(assistants.values().next().value!);
+        }
+        const part = props.part;
+        if (session && event.type === "message.part.updated" && part?.sessionID === session) {
+          if (part.type === "text" && assistants.has(part.messageID) && part.time?.end && !part.synthetic && !part.ignored &&
+              !messages.has(part.id) && part.text) {
+            messages.add(part.id);
+            if (messages.size > 512) messages.delete(messages.values().next().value!);
+            await publish(ctx, {kind:"message",text:part.text});
+          }
+          if (part.type === "tool" && !part.tool.includes("structure_mail")) {
+            const status = part.state.status;
+            if (status === "pending" || tools.get(part.id) === status) return;
+            tools.set(part.id,status);
+            if (tools.size > 512) tools.delete(tools.keys().next().value!);
+            const shell = part.tool === "bash";
+            await publish(ctx, {
+              kind: status === "running" ? "tool.started" : status === "completed" ? "tool.finished" : "tool.failed",
+              tool:shell ? "shell" : part.tool,
+              text:shell ? status === "running" ? part.state.input?.command : part.state.output : undefined,
+            });
+          }
+        }
+        if (!session || props.sessionID !== session) return;
         if (
           event.type === "permission.asked" ||
           event.type === "question.asked"
         ) {
           waiting = true;
+          await publish(ctx, {kind:"waiting"});
           await rpc(ctx, "state", { state: "waiting" });
         }
         if (
@@ -111,12 +141,15 @@ export default async function mailPlugin({ client }: any) {
         )
           waiting = false;
         if (event.type === "session.status") {
-          busy = props.status?.type !== "idle";
+          const active = props.status?.type !== "idle";
+          if (active !== busy) await publish(ctx,{kind:active ? "turn.started" : "turn.finished"});
+          busy = active;
           await rpc(ctx, "state", {
             state: waiting ? "waiting" : busy ? "busy" : "idle",
           });
         }
         if (event.type === "session.idle") {
+          if (busy) await publish(ctx,{kind:"turn.finished"});
           busy = false;
           await rpc(ctx, "state", { state: waiting ? "waiting" : "idle" });
         }

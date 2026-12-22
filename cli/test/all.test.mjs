@@ -9,16 +9,18 @@ const config = {app:'sample', entries:[
   {name:'opencode',label:'OpenCode',command:['opencode','--auto']},
 ]};
 
-test('All keeps three harness tabs and Mailbox, exact argument boundaries and the app directory', () => {
+test('All keeps three harness tabs and Mailbox and Observe, exact argument boundaries and the app directory', () => {
   const layout = allLayout(config, '/app/apps/sample with spaces');
-  assert.equal((layout.match(/tab name=/g)||[]).length,4);
+  assert.equal((layout.match(/tab name=/g)||[]).length,5);
   for (const entry of config.entries) {
     assert(layout.includes(`tab name="${entry.label}"`));
     assert(layout.includes(`command="${entry.command[0]}" close_on_exit=false`));
     assert(layout.includes('args '+entry.command.slice(1).map(JSON.stringify).join(' ')));
   }
-  assert.equal((layout.match(/cwd "\/app\/apps\/sample with spaces"/g)||[]).length,4);
+  assert.equal((layout.match(/cwd "\/app\/apps\/sample with spaces"/g)||[]).length,5);
   assert.match(layout,/tab name="Mailbox"/);
+  assert.match(layout,/tab name="Observe"/);
+  assert.match(layout,/observe-panel.mjs/);
   assert.match(layout,/mail\/dist\/monitor.mjs/);
   assert.match(layout,/sample \/ Claude/);
   assert(!layout.includes('start_suspended=true'));

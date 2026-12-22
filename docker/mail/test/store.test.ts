@@ -86,7 +86,7 @@ test("persistent MCP mail, identities, offline retention, retry fencing, and pas
       }),
     );
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 6);
+    assert.equal(tools.length, 8);
     assert(tools.every(tool => tool._meta?.["anthropic/alwaysLoad"] === true));
     const body = "PRIVATE_BODY_\x1b[2J_not_in_notification";
     const sent = await Promise.all(

@@ -1,3 +1,4 @@
+import { hookActivity, publish } from "./activity.js";
 import { readFile, open } from "node:fs/promises";
 import { join } from "node:path";
 import { context, rpc, instructions, errorText } from "./common.js";
@@ -21,6 +22,8 @@ try {
     await lifecycleLog(ctx, { event: event.hook_event_name, result: "ignored-subagent" });
     process.exit(0);
   }
+  if (!(ctx as any).managedCodex)
+    for (const item of hookActivity(event)) await publish(ctx, item);
   if (["PostToolUse", "PostToolUseFailure"].includes(event.hook_event_name)) {
     // A completed tool is a safe context boundary, not an idle transition.
     // Do not overwrite lifecycle state or fetch/acknowledge the inbox here.

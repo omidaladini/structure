@@ -73,7 +73,9 @@ test("tool completion hooks emit context without replacing results or changing l
         assert.equal(await run(), "");
       }
     }
-    assert(calls.every(c => c.op === "tool_notice"));
+    assert.deepEqual(calls.map(c => c.op), Array(6).fill(["activity", "tool_notice"]).flat());
+    assert.deepEqual(calls.filter(c => c.op === "activity").map(c => c.args.kind),
+      ["tool.finished", "tool.finished", "tool.failed", "tool.failed", "tool.finished", "tool.finished"]);
   } finally {
     await new Promise<void>(r => server.close(() => r()));
     await rm(directory, { recursive: true, force: true });

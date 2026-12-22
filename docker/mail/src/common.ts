@@ -35,6 +35,7 @@ export function rpc<T = any>(
         },
       },
       (res) => {
+        res.setEncoding("utf8");
         let text = "";
         res.on("data", (chunk) => {
           text += chunk;

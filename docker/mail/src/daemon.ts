@@ -1,8 +1,10 @@
+import { Observation } from "./observe.js";
 import http from "node:http";
 import { chmod, readFile, rm } from "node:fs/promises";
 import pg from "pg";
 import { dirname } from "node:path";
 import { flushLifecycle } from "./lifecycle.js";
+import { externalMailbox } from "./external-mail.js";
 import { Store } from "./store.js";
 import { configureDeveloper, developerSettings, retryTelegram, type MailboxConfig } from "./developer.js";
 import { deliverTelegram } from "./telegram.js";
@@ -13,13 +15,18 @@ export async function serve(
   monitor: string,
   pool: pg.Pool,
   config: MailboxConfig = {},
+  external?: string,
 ) {
   const store = new Store(pool, config);
   await store.init();
+  const observation = new Observation(store);
+  await observation.init();
+  const collaborate = externalMailbox(store);
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method !== "POST" || req.url !== "/rpc")
         throw new Error("Unknown endpoint");
+      req.setEncoding("utf8");
       let text = "";
       for await (const chunk of req) {
         text += chunk;
@@ -33,19 +40,32 @@ export async function serve(
         if (op === "register") result = await store.register(args);
         else if (op === "health") result = { ok: true };
         else throw new Error("Unknown launcher operation");
+      } else if (external && token === external) {
+        result = await collaborate(op, args);
       } else if (token === monitor) {
-        if (op === "history") result = await store.history(args);
+        if (op === "observation_panel") result = await observation.list();
+        else if (op === "observation_toggle") result = await observation.toggle(args);
+        else if (op === "history") result = await store.history(args);
         else if (op === "list_agents") result = await store.list();
         else if (op === "developer_settings") result = await developerSettings(store);
         else if (op === "configure_developer") result = await configureDeveloper(store, args);
         else if (op === "retry_developer_mail") result = await retryTelegram(store);
-        else throw new Error("Monitor is read-only except for developer mailbox settings");
+        else throw new Error("Monitor is read-only except for developer and observation settings");
       } else {
         const caller = await store.caller(
           token,
           op === "register_agent" || op === "heartbeat",
         );
         switch (op) {
+          case "activity":
+            result = await observation.record(caller.agent, args);
+            break;
+          case "peek":
+            result = await observation.peek(caller.agent, args);
+            break;
+          case "watch":
+            result = await observation.watch(caller.agent, args);
+            break;
           case "register_agent":
             result = await store.reconnect(caller.id);
             break;
@@ -144,6 +164,15 @@ export async function serve(
     server.listen(socket, resolve);
   });
   await chmod(socket, 0o600);
+  let watching = false;
+  const watchTimer = setInterval(async () => {
+    if (watching) return;
+    watching = true;
+    try { await observation.flush(); }
+    catch (error) { console.error("Watch delivery failed", errorText(error)); }
+    finally { watching = false; }
+  }, 1000);
+  watchTimer.unref();
   let flushing = false;
   const lifecycleTimer = setInterval(async () => {
     if (flushing) return;
@@ -162,7 +191,7 @@ export async function serve(
     finally { delivering = false; }
   }, 1000);
   deliveryTimer.unref();
-  server.once("close", () => { clearInterval(lifecycleTimer); clearInterval(deliveryTimer); });
+  server.once("close", () => { clearInterval(watchTimer); clearInterval(lifecycleTimer); clearInterval(deliveryTimer); });
   return { server, store };
 }
 if (process.argv[1]?.endsWith("/daemon.mjs")) {
@@ -176,7 +205,7 @@ if (process.argv[1]?.endsWith("/daemon.mjs")) {
   pool.on("error", (error) =>
     console.error("Mailbox database connection:", error.message),
   );
-  const { server } = await serve(cfg.socket, cfg.admin, cfg.monitor, pool, cfg.mailbox);
+  const { server } = await serve(cfg.socket, cfg.admin, cfg.monitor, pool, cfg.mailbox, cfg.external);
   const stop = () => {
     server.close(() => {
       void pool.end().then(() => process.exit(0));

@@ -1,5 +1,5 @@
 import { readdir } from 'node:fs/promises';
-import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
+import { createServer, request, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { getPortForApp } from '../docker.js';
 import { DNS_LABEL } from './config.js';
@@ -48,7 +48,7 @@ function upstreamHeaders(req: IncomingMessage, upgrade = false): OutgoingHttpHea
   return headers;
 }
 
-export async function startRouter(appsDir: string, domain: string) {
+export async function startRouter(appsDir: string, domain: string, mcp?: (req:IncomingMessage,res:ServerResponse)=>Promise<boolean>) {
   await appRoutes(appsDir); // Fail before listening if the initial registry is ambiguous.
   const sockets = new Set<Duplex>();
   const pending = new Set<ReturnType<typeof request>>();
@@ -65,6 +65,10 @@ export async function startRouter(appsDir: string, domain: string) {
     return port;
   };
   const server = createServer(async (req, res) => {
+    if (mcp) {
+      try { if (await mcp(req,res)) return; }
+      catch { res.writeHead(503).end(); return; }
+    }
     let port: number | undefined;
     try { port = await lookup(req); }
     catch { res.writeHead(503, {'cache-control':'no-store'}).end('App routing unavailable; check app names for port collisions.\n'); return; }
@@ -93,6 +97,7 @@ export async function startRouter(appsDir: string, domain: string) {
     socket.pause(); // Keep frames arriving during directory lookup/handshake.
     socket.on('error', () => socket.destroy());
     const reject = (status: number) => socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    if (mcp && req.headers.host?.toLowerCase().replace(/:443$/, '').endsWith(`-mcp.${domain}`)) { reject(405); return; }
     let port: number | undefined;
     try { port = await lookup(req); } catch { reject(503); return; }
     if (closing || socket.destroyed) return;

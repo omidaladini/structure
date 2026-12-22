@@ -2,11 +2,13 @@ import { build } from "esbuild";
 await build({
   entryPoints: [
     "daemon",
+    "external",
     "supervisor",
     "wrapper",
     "bridge",
     "hook",
     "monitor",
+    "observe-panel",
     "opencode-plugin",
     "codex-engine",
     "web-server",

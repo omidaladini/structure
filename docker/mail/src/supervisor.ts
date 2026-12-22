@@ -10,16 +10,19 @@ const dir = await mkdtemp(join(tmpdir(), "structure-mail-"));
 await chmod(dir, 0o700);
 const socket = join(dir, "mail.sock"),
   admin = randomBytes(32).toString("hex"),
+  external = randomBytes(32).toString("hex"),
   monitor = randomBytes(32).toString("hex");
 const cfg = join(dir, "daemon.json"),
   adminFile = join(dir, "launcher.json"),
+  externalFile = join(dir, "external.json"),
   monitorFile = join(dir, "monitor.json");
 let mailbox = {};
 try { mailbox = JSON.parse(await readFile('/structure-staging/mailbox.json', 'utf8')); }
 catch (error: any) { if (error.code !== 'ENOENT') throw error; }
-await writeFile(cfg, JSON.stringify({ socket, admin, monitor, mailbox }), {
+await writeFile(cfg, JSON.stringify({ socket, admin, monitor, external, mailbox }), {
   mode: 0o600,
 });
+await writeFile(externalFile, JSON.stringify({ socket, token: external }), { mode: 0o600 });
 await writeFile(adminFile, JSON.stringify({ socket, token: admin }), {
   mode: 0o600,
 });
@@ -70,6 +73,7 @@ if (!ready) {
 }
 const env = {
   ...process.env,
+  STRUCTURE_MAIL_EXTERNAL: externalFile,
   STRUCTURE_MAIL_ADMIN: adminFile,
   STRUCTURE_MAIL_MONITOR: monitorFile,
   STRUCTURE_MAIL_DIR: dir,

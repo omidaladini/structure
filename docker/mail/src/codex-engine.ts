@@ -1,3 +1,4 @@
+import { codexActivity, publish } from "./activity.js";
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, chmod, rm, open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -37,6 +38,7 @@ const cursors = new Map<string, string | null>();
 const requests = new Map<string, any>();
 const watchedAgents = new Map<string, number>();
 const subscribers = new Set<http.ServerResponse>();
+const initialBacklogs=new WeakMap<http.ServerResponse,number>();
 const ledger = new SendLedger(join(stateDir, 'sends'));
 const activityFile = join(stateDir, 'activity.json');
 const activityJournal = await (async()=>{
@@ -60,6 +62,7 @@ const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
   const next = serial.then(fn); serial = next.then(() => {}, () => {}); return next;
 };
 const admin = process.env.STRUCTURE_MAIL_ADMIN ? await context(process.env.STRUCTURE_MAIL_ADMIN) : null;
+let activityQueue = Promise.resolve();
 let mailContext: any, contextFile: string | undefined;
 if (admin) {
   const directory = await mkdtemp(join(process.env.STRUCTURE_MAIL_DIR!, 'agent-'));
@@ -98,7 +101,7 @@ rpc.on('disconnect', () => { if (!stopping && ready) void shutdown(1); });
 function emit(type: string, data: unknown) {
   const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of subscribers) {
-    if (res.writableLength > 1_000_000) { res.destroy(); subscribers.delete(res); }
+    if (res.writableLength > (initialBacklogs.get(res)??1_000_000)) { res.destroy(); subscribers.delete(res); }
     else res.write(frame);
   }
 }
@@ -163,6 +166,7 @@ rpc.on('event', (m: any) => {
   if (m.id !== undefined) {
     const id = String(m.id);
     requests.set(id, { id, nativeId: m.id, method: m.method, params: bounded(p) });
+    if (mailContext && mainId === p.threadId) void publish(mailContext, {kind:"waiting"});
     if (relevant(p.threadId)) emit('request', requests.get(id));
     const thread = threads.get(p.threadId); if (thread) observeActivity(thread);
     reportState(); return;
@@ -195,6 +199,10 @@ rpc.on('event', (m: any) => {
     emit('thread', thread);
   }
   revisions.set(thread.id,(revisions.get(thread.id) || 0)+1);
+  if (mailContext && mainId === thread.id) {
+    const event = codexActivity(m.method, p);
+    if (event) activityQueue = activityQueue.then(() => publish(mailContext, event));
+  }
   applyEvent(thread, m.method, p);
   if (p.item?.type === 'collabAgentToolCall' || p.item?.type === 'subAgentActivity') {
     const ids = p.item.receiverThreadIds || (p.item.agentThreadId ? [p.item.agentThreadId] : []);
@@ -305,7 +313,9 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://local');
     if (req.method === 'GET' && url.pathname === '/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+      const frame=`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`;
+      initialBacklogs.set(res,Buffer.byteLength(frame)+1_000_000);
+      if(res.write(frame))initialBacklogs.delete(res);else res.once('drain',()=>initialBacklogs.delete(res));
       subscribers.add(res); res.on('close', () => subscribers.delete(res)); return;
     }
     if (req.method === 'GET' && url.pathname === '/state') { json(res, 200, snapshot()); return; }
@@ -315,6 +325,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return; }
     const input = await body(req,url.pathname==='/images'?Math.ceil(MAX_IMAGE_BYTES/3)*4+1024:65536);
     if(url.pathname==='/images'){const saved=await images.upload(input.data);json(res,200,{id:saved.id});return;}
+    if(url.pathname==='/history'){
+      if(!ready||!relevant(input.threadId))throw new Error('Unknown conversation');
+      const limit=input.limit??5;
+      if(!Number.isInteger(limit)||limit<1||limit>20)throw new Error('Invalid history page size');
+      const page=await rpc.call('thread/turns/list',{threadId:input.threadId,cursor:input.cursor,limit,sortDirection:'desc',itemsView:'full'});
+      json(res,200,images.project(page));return;
+    }
     const result = await exclusive(async () => {
       if (!ready) throw new Error('Codex is reconnecting');
       if (url.pathname === '/prepare-attach') {
@@ -360,10 +377,6 @@ const server = http.createServer(async (req, res) => {
         rpc.respond(pending.nativeId, { answers });
         requests.delete(input.id); emit('resolved', { id: input.id }); reportState();
         return { submitted: true };
-      }
-      if (url.pathname === '/history') {
-        if (!relevant(input.threadId)) throw new Error('Unknown conversation');
-        return bounded(await rpc.call('thread/turns/list', { threadId: input.threadId, cursor: input.cursor, limit: 20, sortDirection: 'desc', itemsView: 'full' }));
       }
       if (url.pathname === '/agent') {
         if (!relevant(input.threadId) || input.threadId === mainId) throw new Error('Unknown agent');

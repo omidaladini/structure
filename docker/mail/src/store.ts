@@ -40,7 +40,7 @@ export class Store {
         agent: name,
         harness: z.enum(["claude", "codex", "opencode"]),
         token: z.string().min(32),
-        target: z.record(z.unknown()).default({}),
+        target: z.record(z.string(), z.unknown()).default({}),
       })
       .parse(input);
     return this.tx(async (c) => {
@@ -51,6 +51,7 @@ export class Store {
       const row = (
         await c.query("SELECT * FROM agents WHERE id=$1 FOR UPDATE", [a.agent])
       ).rows[0];
+      if (row.harness === "external") throw new Error("External mailbox cannot register an agent");
       if (row.harness === "developer") throw new Error("Developer mailbox cannot register an agent");
       const live = await c.query(
         "SELECT id FROM agent_runs WHERE id=$1 AND lease_until>now() AND state<>'offline'",
@@ -104,7 +105,7 @@ export class Store {
         state: z
           .enum(["starting", "idle", "busy", "waiting", "offline"])
           .optional(),
-        target: z.record(z.unknown()).optional(),
+        target: z.record(z.string(), z.unknown()).optional(),
       })
       .extend({ order: z.string().regex(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z-[0-9a-f-]{36}$/).optional() })
       .parse(input);
@@ -119,7 +120,7 @@ export class Store {
     const developer = await developerSettings(this);
     return (
       await this.pool.query(
-        `SELECT a.id,a.label,a.harness,CASE WHEN r.lease_until>now() THEN r.state ELSE 'offline' END AS status,CASE WHEN w.attempts>=3 AND EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) THEN COALESCE(r.error,'Wake retry limit reached; mail retained') ELSE r.error END AS delivery_error,CASE WHEN r.lease_until>now() THEN r.target->>'adapter' END AS wake_adapter,(SELECT count(*)::int FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) AS pending FROM agents a LEFT JOIN agent_runs r ON a.active_run=r.id LEFT JOIN wake_state w ON w.agent=a.id ORDER BY a.id`,
+        `SELECT a.id,a.label,a.harness,CASE WHEN a.harness='external' THEN 'on-demand' WHEN r.lease_until>now() THEN r.state ELSE 'offline' END AS status,CASE WHEN w.attempts>=3 AND EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) THEN COALESCE(r.error,'Wake retry limit reached; mail retained') ELSE r.error END AS delivery_error,CASE WHEN r.lease_until>now() THEN r.target->>'adapter' END AS wake_adapter,(SELECT count(*)::int FROM messages m WHERE m.recipient=a.id AND m.ack_at IS NULL) AS pending FROM agents a LEFT JOIN agent_runs r ON a.active_run=r.id LEFT JOIN wake_state w ON w.agent=a.id WHERE a.harness<>'system' ORDER BY a.id`,
       )
     ).rows.map(a => a.id === developer.id ? {
       ...a, status: developer.mode === 'keep' ? 'auto-ack' : 'forwarding',
@@ -164,7 +165,7 @@ export class Store {
       const route = (await c.query("SELECT * FROM developer_mailbox WHERE agent=$1 FOR SHARE", [a.recipient])).rows[0];
       const target = (
         await c.query(
-          "UPDATE agents SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq",
+          "UPDATE agents SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq,harness",
           [a.recipient],
         )
       ).rows[0];
@@ -197,7 +198,7 @@ export class Store {
       if (route) status = await routeDeveloper(c, route, {
         id, body: a.body,
       });
-      else await wakeRecipient(c, a.recipient, target.next_seq);
+      else if (target.harness !== "external") await wakeRecipient(c, a.recipient, target.next_seq);
       return { id, status, duplicate: false };
     });
   }
