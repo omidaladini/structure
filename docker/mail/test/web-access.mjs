@@ -33,6 +33,7 @@ const token=await new SignJWT({email:'person@example.com',type:'app'}).setProtec
 try{
  for(let i=0;i<100;i++){try{if((await request(url+'auth')).ok)break}catch{}await sleep(50)}
  assert.equal((await request(url+'state')).status,401,'direct local access opened without authentication');
+ for(const endpoint of ['history','activity','item'])assert.equal((await request(url+endpoint,{method:'POST',headers:{'x-structure-request':'1'},body:'{}'})).status,401);
  const key=(await readFile(join(dir,'structure-web/access-key'),'utf8')).trim();
  const login=await request(url+'login',{method:'POST',headers:{'x-structure-request':'1','content-type':'application/json'},body:JSON.stringify({key})});
  assert.equal(login.status,200);const cookie=login.headers.get('set-cookie').split(';')[0];
@@ -48,7 +49,7 @@ try{
  await writeFile(join(dir,'structure-web/cloudflare-access.json'),JSON.stringify({...config,emails:['someone-else@example.com']}));
  assert.equal((await request(url+'state',{headers:verified})).status,401);
  assert.equal(calls,3,'rejected requests reached engine');assert.equal(monitorCalls,1,'compatibility probe did not retire for a modern engine');
- const large=await new Promise((resolve,reject)=>http.get(url+'events',{headers:{cookie}},res=>{let text='';res.setEncoding('utf8');res.on('data',chunk=>text+=chunk);res.on('error',reject);res.on('end',()=>resolve(text));}).on('error',reject));
- assert(large.includes('x'.repeat(2_000_000))&&large.includes('data: {"tail":true}'),'large initial SSE snapshot was truncated');
+ const large=await new Promise((resolve,reject)=>{let done=false;const req=http.get(url+'events',{headers:{cookie}},res=>{let text='';res.setEncoding('utf8');res.on('data',chunk=>{text+=chunk;if(text.includes('data: {\"tail\":true}')){done=true;resolve(text);req.destroy();}});res.on('error',e=>{if(!done)reject(e);});});req.on('error',e=>{if(!done)reject(e);});});
+ assert(!large.includes('x'.repeat(1000))&&large.includes('data: {"tail":true}'),'browser feed should project a small snapshot and retain later events');
  console.log('PASS gateway: plain Google-authenticated URL, local auth retained, cookie/header forgery rejected, same-origin mutations, live allowlist changes');
 }finally{gateway.kill();await new Promise(r=>gateway.once('exit',r));await new Promise(r=>engine.close(r));await rm(dir,{recursive:true,force:true});}

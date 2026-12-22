@@ -35,3 +35,11 @@ test('legacy gateway records native spans using GET only, persists gaps, and ret
   const before=methods.length;await sleep(1150);assert.equal(methods.length,before);assert.equal(recorder.decorate(native),native);
  }finally{await recorder.stop();for(const c of connections)c.destroy();await new Promise<void>(r=>engine.close(()=>r()));await rm(root,{recursive:true,force:true});}
 });
+
+test('a cut-off modern snapshot retires legacy retries after one passive state probe',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'trace-cutoff-')),socket=join(root,'engine.sock');let streams=0,reads=0;
+ const engine=http.createServer((req,res)=>{if(req.url==='/events'){streams++;res.writeHead(200,{'content-type':'text/event-stream'});res.write('event: snapshot\ndata: {');setTimeout(()=>res.destroy(),10);}else{reads++;res.end(JSON.stringify({trace:{version:2},threads:[]}));}});
+ await new Promise<void>(r=>engine.listen(socket,r));const recorder=new LegacyTrace(socket,join(root,'trace.json'));
+ try{await recorder.start();await until(()=>reads===1);await sleep(1100);assert.equal(streams,1);assert.equal(reads,1);}
+ finally{await recorder.stop();engine.closeAllConnections();await new Promise<void>(r=>engine.close(()=>r()));await rm(root,{recursive:true,force:true});}
+});

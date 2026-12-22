@@ -40,6 +40,7 @@ export class LegacyTrace {
   private native=false;
   private active=false;
   private polling=false;
+  private lastPoll=0;
   private saving=Promise.resolve();
   private listeners=new Set<(type:string,data:TraceDelta|TraceSnapshot)=>void>();
   constructor(private socketPath:string,private file:string){}
@@ -54,7 +55,7 @@ export class LegacyTrace {
   listen(fn:(type:string,data:TraceDelta|TraceSnapshot)=>void){this.listeners.add(fn);return()=>this.listeners.delete(fn);}
   private broadcast(type:string,data:TraceDelta|TraceSnapshot){for(const fn of this.listeners)fn(type,data);}
   decorate(data:any){
-    if(data.trace?.version===2)return data;
+    if(data.trace?.version===2){if(!this.native)this.snapshot(data);return data;}
     if(!this.active)this.snapshot(data);
     return this.active?{...data,trace:this.journal.snapshot(Date.now())}:data;
   }
@@ -103,15 +104,21 @@ export class LegacyTrace {
       res.on('error',()=>upstream.destroy());
     });
     upstream.setTimeout(45000,()=>upstream.destroy());upstream.on('error',()=>{});
-    upstream.once('close',()=>{
+    upstream.once('close',()=>{void this.recover();});
+  }
+  private async recover(){
+      if(this.closed||this.native)return;
+      // A large initial frame may be cut off before its version is visible.
+      // Probe the passive cache once so modern engines retire this adapter.
+      if(!this.active){try{const data=await localCall(this.socketPath,'/state');if(!this.closed)this.snapshot(data);}catch{}}
       if(this.closed||this.native)return;
       for(const id of this.threads.keys())this.journal.unavailable(id,Date.now());
       if(this.active)void this.save();
-      this.retry=setTimeout(()=>this.connect(),1000);
-    });
+      this.retry=setTimeout(()=>this.connect(),5000);
   }
   private async poll(){
-    if(!this.active||this.polling||this.closed)return;
+    if(!this.active||this.polling||this.closed||Date.now()-this.lastPoll<5000)return;
+    this.lastPoll=Date.now();
     this.polling=true;const run=this.journal.runId;
     try{const state=await localCall(this.socketPath,'/state');if(!this.closed&&run===this.journal.runId&&state.mainId===run)this.snapshot(state);}catch{}finally{this.polling=false;}
   }

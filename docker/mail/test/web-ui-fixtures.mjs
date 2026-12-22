@@ -19,7 +19,7 @@ try{
   }
   window.EventSource=FakeSource;
   const original=window.fetch;
-  window.fetch=(url,options)=>String(url).endsWith('/api/state')?Promise.resolve(new Response('{}',{status:200})):String(url).endsWith('/api/agent')?Promise.resolve(new Response(JSON.stringify(snapshot.threads[1]),{status:200})):original(url,options);
+  window.fetch=(url,options)=>String(url).endsWith('/api/session')?Promise.resolve(new Response('{}',{status:200})):String(url).endsWith('/api/agent')?Promise.resolve(new Response(JSON.stringify(snapshot.threads[1]),{status:200})):original(url,options);
  },fixture);
  await page.goto('http://127.0.0.1:4546/codex/',{waitUntil:'domcontentloaded'});
  await page.waitForFunction(()=>document.querySelectorAll('.message.user').length===12);
@@ -31,8 +31,39 @@ try{
  await page.evaluate(()=>window.testStream.dispatchEvent(new MessageEvent('native',{data:JSON.stringify({method:'item/agentMessage/delta',params:{threadId:'main',turnId:'turn-11',itemId:'a-11',delta:' Still working.'}})})));
  await new Promise(r=>setTimeout(r,200));
  assert.equal(await page.evaluate(()=>document.querySelector('#scroll').scrollTop),top);
+ // The mobile header keeps navigation clear of the transcript.
+ assert(await page.evaluate(()=>document.querySelector('#jump').getBoundingClientRect().bottom<=document.querySelector('#scroll').getBoundingClientRect().top));
+ await page.click('#menu');
+ await page.goBack();
+ await page.waitForFunction(()=>document.querySelector('#drawer').inert);
+ await page.tap('#menu');
+ await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=0);
+ await page.touchscreen.touchStart(260,380);
+ await page.touchscreen.touchMove(70,380);
+ await page.touchscreen.touchEnd();
+ await page.waitForFunction(()=>document.querySelector('#drawer').inert,{timeout:3000});
+ await page.click('#timeline');
+ await page.waitForFunction(()=>!document.querySelector('#activity-panel').hidden);
+ await page.goBack();
+ await page.waitForFunction(()=>!document.querySelector('#scroll').hidden);
+ assert.equal(await page.$eval('#scroll',n=>n.scrollTop),top);
+ await page.click('#menu');
+ await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=0);
+ await page.click('.agent.child');
+ await page.waitForFunction(()=>document.querySelector('#compose').hidden);
+ await page.goBack();
+ await page.waitForFunction(()=>!document.querySelector('#compose').hidden);
+ assert.equal(await page.$eval('#scroll',n=>n.scrollTop),top);
  await page.click('#jump');
+ await page.focus('#message');
+ await page.keyboard.type('Mobile draft');
+ await page.setViewport({width:320,height:420,isMobile:true,hasTouch:true});
+ await page.waitForFunction(()=>document.querySelector('#compose').getBoundingClientRect().bottom<=innerHeight);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#message').value==='Mobile draft'));
+ await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
+ await page.screenshot({path:'/artifacts/chat-mobile.png'});
  await page.click('#menu');await page.waitForSelector('.agent.child');
+ await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=0);
  await page.screenshot({path:'/artifacts/agents-mobile.png'});
  assert.equal(await page.$eval('.agent.child .agent-preview',n=>n.textContent),'reconnect-review');
  await page.click('.agent.child');await page.waitForFunction(()=>document.querySelector('#compose').hidden);
@@ -42,6 +73,7 @@ try{
  assert.equal(await page.$eval('.message.assistant',n=>n.dataset.author),'ATLAS');
  await page.screenshot({path:'/artifacts/agent-chat-mobile.png'});
  await page.click('#return-main');await page.waitForFunction(()=>!document.querySelector('#compose').hidden);
+ await page.$eval('.work-strip',n=>{n.scrollIntoView({block:'center'});n.open=true;});
  await page.waitForFunction(()=>document.querySelector('.activity-status')?.textContent==='Done · 1.3s');
  await page.evaluate(()=>window.testStream.dispatchEvent(new MessageEvent('native',{data:JSON.stringify({method:'turn/plan/updated',params:{threadId:'main',turnId:'turn-11',plan:[{step:'Verify reconnect',status:'completed'}]}})})));
  await page.waitForSelector('.plan-step.completed');

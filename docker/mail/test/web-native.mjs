@@ -15,44 +15,48 @@ let calls = 0, toolProbes = 0, mailProbe = false, mailboxInstructionsSeen = fals
 const model=http.createServer(async(req,res)=>{
   let raw=''; for await(const c of req)raw+=c;
   if(!req.url.includes('/responses')){res.end('{}');return;}
-  assert.equal(JSON.parse(raw).model,expectedModel);
+  const payload = JSON.parse(raw);
+  assert.equal(payload.model,expectedModel);
+  // Codex can expose tools directly or through functions.exec with deferred MCP namespaces.
+  const tools = payload.tools ?? payload.input.flatMap(i=>i.type==='additional_tools' ? i.tools : []);
+  const codeMode = tools.some(t=>t.name==='functions' && t.tools?.some(x=>x.type==='custom' && x.name==='exec'));
   const n = ++calls;
   if (raw.includes('Your Structure mailbox is codex.')) mailboxInstructionsSeen = true;
+  function invoke(item) {
+    const custom = item.type === 'custom_tool_call';
+    const field = custom ? 'input' : 'arguments';
+    const response={id:'resp_'+n,object:'response',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:10,total_tokens:20}};
+    res.setHeader('content-type','text/event-stream');
+    for (const event of [
+      {type:'response.created',response:{...response,status:'in_progress',output:[]}},
+      {type:'response.output_item.added',output_index:0,item:{...item,[field]:'',status:'in_progress'}},
+      {type:custom?'response.custom_tool_call_input.delta':'response.function_call_arguments.delta',item_id:item.id,output_index:0,delta:item[field]},
+      {type:'response.output_item.done',output_index:0,item},
+      {type:'response.completed',response},
+    ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  }
+  const exec = input => invoke({type:'custom_tool_call',namespace:'functions',name:'exec',
+    id:'ctc_'+n,call_id:'call_'+n,input,status:'completed'});
   if (process.env.TEST_MAIL === '1' && !mailProbe && raw.includes('STRUCTURE_MAILBOX_MCP_PROBE')) {
     mailProbe = true;
-    const namespace = JSON.parse(raw).tools.find(t=>t.type==='namespace' && t.name==='mcp__structure_mail');
+    if (codeMode) {
+      assert(raw.includes('mcp__structure_mail'), 'Deferred mailbox namespace missing');
+      return exec('text(await tools.mcp__structure_mail__list_agents({}))');
+    }
+    const namespace = tools.find(t=>t.type==='namespace' && t.name==='mcp__structure_mail');
     assert(namespace?.tools.some(t=>t.name==='list_agents'), 'Mailbox tool schema not visible to the model');
-    const item = {type:'function_call',id:'mail_'+n,call_id:'mail_call_'+n,namespace:namespace.name,name:'list_agents',arguments:'{}',status:'completed'};
-    const response = {id:'resp_'+n,object:'response',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:10,total_tokens:20}};
-    res.setHeader('content-type','text/event-stream');
-    for (const event of [
-      {type:'response.created',response:{...response,status:'in_progress',output:[]}},
-      {type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},
-      {type:'response.function_call_arguments.delta',item_id:item.id,output_index:0,delta:item.arguments},
-      {type:'response.output_item.done',output_index:0,item},
-      {type:'response.completed',response},
-    ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    res.end();return;
+    return invoke({type:'function_call',id:'mail_'+n,call_id:'mail_call_'+n,namespace:namespace.name,name:'list_agents',arguments:'{}',status:'completed'});
   }
   if (process.env.TEST_EXEC === '1' && raw.includes('EXECUTION_PERMISSION_PROBE_' + (toolProbes + 1))) {
-    const payload = JSON.parse(raw);
-    const available = (payload.tools || []).flatMap(t => t.type === 'namespace' ? t.tools.map(v => ({...v, namespace:t.name})) : [t]);
-    const tool = available.find(t => ['exec_command', 'shell_command', 'shell'].includes(t.name));
-    assert(tool, 'No native command tool: ' + available.map(t => t.name).join(', '));
     const probe = ++toolProbes;
     const command = `printf 'executed-${probe}' > /tmp/structure-full-permission-probe-${probe}`;
+    if (codeMode) return exec(`text(await tools.exec_command(${JSON.stringify({cmd:command})}))`);
+    const available = tools.flatMap(t => t.type === 'namespace' ? t.tools.map(v => ({...v, namespace:t.name})) : [t]);
+    const tool = available.find(t => ['exec_command', 'shell_command', 'shell'].includes(t.name));
+    assert(tool, 'No native command tool: ' + available.map(t => t.name).join(', '));
     const args = tool.name === 'exec_command' ? {cmd:command,max_output_tokens:100} : tool.name === 'shell_command' ? {command} : {command:['sh','-c',command]};
-    const item = {type:'function_call',id:'fc_'+n,call_id:'call_'+n,name:tool.name,arguments:JSON.stringify(args),status:'completed',...(tool.namespace ? {namespace:tool.namespace} : {})};
-    const response = {id:'resp_'+n,object:'response',status:'completed',output:[item],usage:{input_tokens:10,output_tokens:10,total_tokens:20}};
-    res.setHeader('content-type','text/event-stream');
-    for (const event of [
-      {type:'response.created',response:{...response,status:'in_progress',output:[]}},
-      {type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},
-      {type:'response.function_call_arguments.delta',item_id:item.id,output_index:0,delta:item.arguments},
-      {type:'response.output_item.done',output_index:0,item},
-      {type:'response.completed',response},
-    ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    res.end();return;
+    return invoke({type:'function_call',id:'fc_'+n,call_id:'call_'+n,name:tool.name,arguments:JSON.stringify(args),status:'completed',...(tool.namespace ? {namespace:tool.namespace} : {})});
   }
   const text = `The connection is working.\n\nI'm in the **same conversation** as your terminal. Here's a small example:\n\n\`\`\`typescript\nconst workspace = "structure";\nconsole.log(workspace);\n\`\`\`\n\nYou can close this window and pick up where you left off. Reply ${n}.`;
   const item={type:'message',id:'msg_'+n,role:'assistant',status:'completed',content:[{type:'output_text',text,annotations:[]}]};
@@ -107,6 +111,9 @@ try {
   console.log('PASS native timestamped output spans, turn identity, and honest model telemetry');
   console.log('PASS browser auth, origin, first send and duplicate suppression');
   // Attach another real protocol client to the existing active engine.
+  const history=await local('/history',{threadId:(await local('/state')).mainId,limit:1});
+  assert.equal(history.data.length,1);
+  await assert.rejects(local('/history',{threadId:(await local('/state')).mainId,limit:0}),/page size/);
   const ws=new WebSocket('ws://127.0.0.1:4545');await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
   let seq=0;const waiting=new Map();
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(!m.method&&waiting.has(m.id)){const p=waiting.get(m.id);waiting.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}};
@@ -121,6 +128,7 @@ try {
     const inventory = await rpc('mcpServerStatus/list',{threadId:id});
     const mailbox = inventory.data.find(s=>s.name==='structure_mail');
     assert(mailbox?.tools?.get_messages, 'Mailbox MCP tools not loaded');
+    assert(mailbox.tools.peek?.description && mailbox.tools.watch?.description, 'Observe tools missing from the native MCP inventory');
     assert(mailboxInstructionsSeen, 'Mailbox SessionStart instructions not injected');
     console.log('PASS mailbox MCP inventory and startup instructions after a delayed first conversation');
   }
