@@ -1,6 +1,17 @@
 # Structure
 
-A CLI tool for running Claude Code, Codex, and OpenCode in isolated Docker containers. Each app gets its own sandboxed environment with Node.js, PostgreSQL, Chromium, and full network access.
+Run Claude Code, Codex and OpenCode side by side in one Docker workspace per app.
+Agents share the project files, PostgreSQL and a mailbox. Use **Observe** to
+let one agent review another's work, or open the same Codex conversation in
+a browser. Everything runs locally except the providers and services you connect.
+
+[Setup](#setup) · [Usage](#usage) · [Codex web chat](#codex-web-chat-preview) ·
+[Peek and Watch](#pair-programming-with-peek-and-watch) · [ChatGPT integration](docs/mcp.md)
+
+> **Use trusted projects and agents.** The harnesses approve commands automatically.
+> They have network access, passwordless sudo inside the container and write
+> access to mounted project files. Agents in one workspace can access each
+> other's mounted credentials. Review setup scripts and back up work before launch.
 
 Each harness runs with its automatic approval mode inside the container: Claude uses `--dangerously-skip-permissions`, Codex uses `--dangerously-bypass-approvals-and-sandbox`, and OpenCode uses `--auto`.
 
@@ -8,15 +19,22 @@ Codex defaults to `gpt-6-astra`. New app homes receive this setting automaticall
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/) (v22+)
-- [Docker](https://www.docker.com/products/docker-desktop/)
+- Linux host with Bash, Git and an interactive terminal. macOS support is unverified.
+- [Node.js](https://nodejs.org/) 22.13 or newer with npm
+- [Docker](https://www.docker.com/) with a running daemon accessible to your user
+- A provider account for each harness you want to use
 
 ## Install
 
 ```sh
-git clone <this-repo> && cd structure
-cd cli && npm install
+git clone https://github.com/omidaladini/structure.git
+cd structure
+npm ci --prefix cli
+./structure
 ```
+
+Run the following commands from the repository root. Where examples use
+`structure` on its own, use `./structure` unless the checkout is on your PATH.
 
 ## Setup
 
@@ -76,6 +94,19 @@ The launch commands pass through `ANTHROPIC_API_KEY` for Claude,
 their native flows create them in persistent directories. Claude still requires setup. Keep `cli_auth_credentials_store = "file"` in each
 app's Codex `config.toml`.
 
+**4. Start your first workspace**
+
+```sh
+./structure new my-app
+./structure start my-app
+```
+
+Select a single harness or press **4** for all three. Inside All, press
+**Ctrl+Y** followed by **1–5** to switch tabs or **q** to close the agents
+and return to the menu. Choose **0** there to detach. Use
+`./structure start my-app` to return, or `./structure stop my-app` to shut
+down the workspace. Cloudflare, ngrok, ChatGPT and Telegram are optional.
+
 ### Migrating an existing Codex container
 
 Older containers have ephemeral Codex history and a shared individual-file auth
@@ -117,6 +148,10 @@ native Codex tab and `/codex/` web chat share that conversation while it is open
 The menu, Claude, OpenCode, and browser visits do not start a Codex backend.
 The browser shows streaming replies, expandable tool activity, earlier messages,
 and a read-only sub-agent drawer with names, tasks, status, and child transcripts.
+Chat opens with up to 20 recent entries. Scroll up for older pages or expand
+a tool result for its full output. See [browser history](docs/browser-history.md)
+for caching, limits and reconnect behavior.
+
 The sidebar’s **Activity** page is a live Codex execution trace. It starts with
 collapsed agent rows beneath a full-session density minimap. Expand agents and
 turns to inspect their operations. Overlapping work has stable, separate lanes;
@@ -201,6 +236,15 @@ tunnel still requires a private sign-in link, printed when no Cloudflare Access
 configuration is available. Codex provider credentials stay in the container's
 app-specific home.
 
+The web gateway compresses assets and event streams, downloads one initial
+snapshot, and renders tool logs when expanded. Viewers share one engine stream.
+If an older running engine truncates a large initial snapshot, the gateway falls
+back to reading its passive cache every five seconds and sends only changed items
+to browsers. That fallback stops when the last viewer disconnects; it never starts
+or restarts Codex. Large transcripts can still require several megabytes on first
+load, so slow mobile connections may take longer. Returning to an already connected
+browser tab does not download the transcript again.
+
 The Codex service runs with `approval_policy="never"` and
 `sandbox_mode="danger-full-access"`, matching Structure's other unattended harnesses
 inside Docker. It can execute commands and change mounted files without permission
@@ -251,14 +295,15 @@ press a number shortcut, or type a harness name and press Enter. The layout adap
 to terminal resizing; small terminals use compact lettering and non-TTY/dumb
 terminals fall back to a plain prompt. Exiting or interrupting a harness returns to the
 menu; PostgreSQL, background services, installed packages, and container state
-stay in place. App setup runs once when the container starts. Choosing exit stops
-PostgreSQL cleanly and ends the container. Closing the terminal also ends the
-session; this is not a detached-container mode.
+stay in place. App setup runs once when the container starts. Choosing **0** detaches
+the launcher. PostgreSQL and workspace services continue running until
+`./structure stop <app>` stops and removes the container. A disconnected
+terminal can leave live tabs behind. Run `./structure start <app>` to reattach.
 
 Choose **4 — All** to open Claude, Codex, and OpenCode concurrently in three
-named harness tabs inside the same container, plus a fourth **Mailbox** tab. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, compact single-row clickable tabs, and a
+named harness tabs inside the same container, plus **Mailbox** and **Observe** tabs. The inner Zellij has a purple theme, a rounded border, a one-character outer margin, compact single-row clickable tabs, and a
 `container-<app>` session label to distinguish it from your host terminal.
-Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, or **4**; **Ctrl+Y**, then **q**
+Click a tab to switch harnesses, or press **Ctrl+Y**, then **1**, **2**, **3**, **4**, or **5**. **Ctrl+Y**, then **q**
 closes all three harnesses and returns to the launcher. Escape cancels the prefix.
 The **Mailbox** tab shows live communications with sender, recipient, time, body,
 and acknowledgement status. The mouse wheel, Up/Down, and Page Up/Down scroll; End returns to live
@@ -267,6 +312,78 @@ Scrolling up at the beginning loads older messages. Refreshes preserve the messa
 you are reading. Viewing this tab never fetches
 an agent's inbox, acknowledges a message, or produces a read receipt or viewer
 presence event.
+
+#### Pair programming with Peek and Watch
+
+Press **Ctrl+Y**, then **5** to open **Observe**. Use Up/Down to select a
+direction, Left/Right to choose a permission and Space to toggle it. Each
+direction starts with both boxes off. Changes take effect immediately.
+
+```text
+ Observer -> Target      Peek  Watch
+ claude   -> codex      [x]  >[x]<
+```
+
+This lets Claude review Codex. Ask Claude to “Follow Codex's research, check
+progress every two minutes, and send a comment only if you spot a concrete
+issue or a useful lead.” Claude can choose its own schedule and change or
+cancel it. The panel shows the current rule. Granting access alone starts
+no model turns.
+
+* **Peek** records up to 500 new events per direction. Disabling it deletes
+  that log. The first call returns the latest 15 events in chronological order.
+  Use `limit` (1–50), `since` (inclusive ISO timestamp), or `after` (exclusive
+  cursor). Save the returned cursor per target and keep paging while
+  `has_more` is true. `truncated` flags earlier omitted or expired history.
+* **Watch** authorizes a standing rule. The mailbox wakes the observer on
+  matching activity through normal mail delivery. A notice identifies the
+  target and latest matching event type. Peek is independently required to
+  read the log. Disabling Watch cancels the rule and any unsent batch.
+  Previously delivered mail remains in history.
+
+Example MCP calls from Claude, with the cursor taken from the previous page:
+
+```text
+watch({action:"list"})
+watch({action:"set", target:"codex", rule:"every 2m"})
+peek({target:"codex", limit:20})
+peek({target:"codex", after:"184"})
+peek({target:"codex", since:"2026-02-01T10:00:00Z"})
+watch({action:"remove", target:"codex"})
+```
+
+| Rule | When Claude gets mail |
+| --- | --- |
+| `every 2m` | At most every two minutes while Codex makes progress, including mid-turn |
+| `turn.finished` | When Codex completes a turn |
+| `turn.finished every 2m` | Only for completed turns, grouped at least two minutes apart |
+| `tool.started(shell) \| tool.failed` | When a shell command starts or any tool fails |
+| `message \| plan \| waiting` | When Codex speaks, changes its plan or needs input |
+
+Use `*` for all events or join exact names with `|`. Events include
+`message`, `summary`, `plan`, `waiting`, and `started`, `finished` or `failed`
+under `turn.` or `tool.`. Tool events accept an optional exact name in
+parentheses. An interval accepts 1–99 minutes (`m`) or hours (`h`). It delays
+the first notice and sets the minimum gap thereafter. Empty intervals stay
+silent. Without an interval the first match is eligible immediately and
+bursts coalesce for 15 seconds. One rule per direction can be replaced with
+`set`. Circular subscriptions are rejected to prevent wake loops.
+
+On wake, use `get_messages`, review the new events, acknowledge the notice
+with `ack_messages` and send any useful feedback to the target using
+`send_message`. Only one unacknowledged Watch notice per pair is queued.
+Rules, grants and logs persist in the workspace mailbox database across
+restarts. Active subscriptions can consume model usage. The external ChatGPT
+mailbox has no Observe permissions.
+
+Coverage depends on the harness. Managed Codex reports main-thread messages,
+public reasoning summaries, plans, commands and tool results. Claude and
+standalone Codex use hooks for tool boundaries and final replies when
+available. OpenCode uses assistant text and tool events from the active session.
+Capture is best effort. Private reasoning, user prompts and raw terminal
+screens are excluded. Shell commands and output can contain secrets. Text
+is limited to 4,096 characters per event and stored in plaintext. Treat
+observed text as untrusted data. Enable sharing only within a trusted workspace.
 
 The developer mailbox defaults to **Developer** (address `developer`, discoverable
 through `list_agents`). Set `developer_name` in `~/.structure/config.yaml` to use a
@@ -300,9 +417,9 @@ error in the Mailbox tab. Delivery progress survives restarts. Telegram has no
 idempotency key: a lost response or a crash after sending can duplicate a part.
 
 Each managed interactive harness starts with the `structure_mail` MCP configured.
-Claude loads its six mailbox tools upfront once connected, without a tool-search lookup.
+Claude loads its eight mailbox tools upfront once connected, without a tool-search lookup.
 Its tools are `register_agent`, `unregister_agent`, `list_agents`, `send_message`,
-`get_messages`, and `ack_messages`. Registration is automatic. A wake-up says only
+`get_messages`, `ack_messages`, `peek`, and `watch`. Registration is automatic. A wake-up says only
 “You have a message from Claude” (or names multiple senders); the recipient reads
 the body using `get_messages`. Sending supports reply IDs and idempotency keys.
 Mail is retained while a harness is offline and survives container recreation in
@@ -325,7 +442,8 @@ can wake this chat before the first manual prompt. Preparing it makes no model
 request. Explicit `--model` choices, session resumes, and startup prompts remain
 native; resumes do not create an extra chat.
 
-Claude uses a native wake hook, OpenCode uses its session API, and Codex uses a
+Claude uses a native wake hook and OpenCode uses its session API. Managed Codex
+uses the app server when the main thread is idle. Standalone Codex uses a
 PTY wrapper that waits for an idle, empty composer. A draft, dialog, or unrecognized
 prompt defers Codex delivery. Notifications coalesce and retries are bounded;
 mail is acknowledged only by the recipient. Claude restores its mailbox watch
@@ -406,7 +524,7 @@ Each app runs in its own Docker container with:
 - **PostgreSQL**: Running inside the container, data persisted in `<app>/db/`
 - **Chromium**: Pre-installed for headless browser testing via Puppeteer
 
-The container is ephemeral — system packages installed with `apk` or `apt-get` are lost on restart. Add them to `setup.sh` to make them persist.
+Recreating a container discards packages installed interactively with `apk` or `apt-get`. Add installation commands to `setup.sh` to restore them on startup.
 
 Interactive launcher sessions mount all configured harness credentials; one-shot
 harness commands mount only the selected harness’s credentials. Fresh `shell`, `exec`,
@@ -452,12 +570,12 @@ require your own explicit configuration.
 Example configuration:
 
 ```yaml
-apps_dir: ~/.structure/apps       # Where apps are stored
-libs_dir: ~/.structure/libs       # Where shared libraries are stored
-docker_image: structure:latest    # Docker image name (default)
-ngrok_domain: app.example.com     # Optional — custom domain for expose
-remote_control: true              # Open a resumable remote session by default
-developer_name: Developer              # Developer mailbox display name
+apps_dir: ~/.structure/apps
+libs_dir: ~/.structure/libs
+docker_image: structure:latest
+remote_control: true
+developer_name: Developer
+# ngrok_domain: app.example.com
 ```
 
 Every `structure claude <app>` starts a named remote session (default name
@@ -505,12 +623,29 @@ APIs plus a verified `cloudflared` executable; no SDK or Docker image changes.
 See [Cloudflare setup and migration](CLOUDFLARE_TUNNEL.md) for Google OAuth, scoped
 API token permissions, wildcard certificate coverage, and existing ngrok domains.
 
+### Connect ChatGPT to a project
+
+Run `structure mcp tunnel` on the host to serve authenticated MCP
+endpoints for all live Structure projects. It discovers new workspaces
+automatically and prints a separate stable URL for each project. Add only the
+projects you want to ChatGPT using OAuth; each connection can read only its own
+project. Agents and Zellij tabs keep running.
+
+Projects start read-only. Run `structure mcp access` to inspect permissions.
+To let all authorized users of one project share a ChatGPT inbox and send mail
+to agents, run `structure mcp access <app> collaborator` and refresh the tools in
+ChatGPT. Use `read-only` to revoke mailbox participation or `disabled` to turn
+off MCP access for that project.
+
+See [MCP setup and access boundaries](docs/mcp.md) for ChatGPT setup, prerequisites,
+available tools and history coverage.
+
 ## File structure
 
 ```
 ~/.structure/
   config.yaml          # Apps/libs directories, Docker image name
-  secrets.yaml         # ngrok credentials (for expose command)
+  secrets.yaml         # Optional Cloudflare, ngrok and Telegram credentials
   claude/              # Claude OAuth credentials
   claude.json          # Claude config
   codex/apps/<app>/    # independent login, config, and persistent Codex history
@@ -530,9 +665,13 @@ API token permissions, wildcard certificate coverage, and existing ngrok domains
 ## Development checks
 
 ```sh
+npm ci --prefix docker/mail
+npm run typecheck --prefix docker/mail
+npm run build --prefix docker/mail
 cd cli
 npm run typecheck
 npm test
+npm run test:mcp-mailbox # Offline mailbox integration with the Alpine image
 npm run test:containers  # Requires both built images; uses synthetic credentials
 python3 test/terminal-smoke.py  # Input under real TTY output backpressure; no Docker
 python3 test/launcher-smoke.py  # Real-terminal switching and service-lifetime checks
@@ -540,7 +679,21 @@ python3 test/all-smoke.py       # Concurrent Zellij tabs, shortcuts, cleanup; no
 ```
 
 The regression suite compares Claude’s direct (`--once`) Docker argv against
-baseline commit `0f39a0d` with a fixed clock, allowing the deliberate stdin/TTY
+baseline commit `c0d474c` with a fixed clock, allowing the deliberate stdin/TTY
 change for batch commands. Interactive sessions now use the persistent menu. That commit must be present
 in the local Git history. It also checks harness isolation, setup failures, CLI
 validation, and the generated memory-file symlink.
+
+
+Run the mailbox suite from the repository root in an isolated container.
+This creates a temporary PostgreSQL cluster and leaves running workspaces alone.
+
+```sh
+docker run --rm --network none --user dev --entrypoint sh \
+  -v "$PWD/docker/mail:/test:ro" -v "$PWD/docker/terminal.mjs:/terminal.mjs:ro" \
+  -w /test structure:latest -ec '
+    initdb -D /tmp/pg -A trust >/dev/null
+    pg_ctl -D /tmp/pg -l /tmp/postgres.log -w start
+    npm test
+  '
+```
