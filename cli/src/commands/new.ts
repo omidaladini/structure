@@ -97,7 +97,7 @@ pnpm install --filter .
 # Run script - starts the app
 # Executed by: ./structure run ${name}
 
-./setup.sh
+# The container entrypoint has already run setup.sh.
 pnpm dev
 `
   );
@@ -110,6 +110,14 @@ db/
 
 # Claude state (history, sessions, memory)
 .claude/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+secrets.yaml
+*.key
+*.pem
 
 # Dependencies
 node_modules/
@@ -129,7 +137,7 @@ dist/
 You are running inside a Docker container with limited access:
 - This app directory: read-write
 - Libraries in .structure: read-only (unless marked "write")
-- Everything else: not accessible
+- Other agents share this workspace and may use the same mounted credentials. Keep secrets out of logs and source control.
 
 ## Web Server
 
@@ -179,14 +187,14 @@ fi
 pnpm install --filter .
 \`\`\`
 
-This script runs automatically when run.sh is called. So the workflow is:
+The container runs setup.sh automatically at startup. So the workflow is:
 1. Install what you need now
 2. Add the same command to \`setup.sh\` so it's there next time
 
 ## Scripts
 
-- \`setup.sh\` - Installs dependencies (system packages + npm). Called by run.sh.
-- \`run.sh\` - Starts the app. Runs setup.sh first, then starts the dev server.
+- \`setup.sh\` - Installs dependencies (system packages + npm). Called by the container entrypoint.
+- \`run.sh\` - Starts the app. Starts the dev server after container setup.
 
 From the host, use \`./structure run ${name}\` to execute run.sh.
 
@@ -225,8 +233,8 @@ on_http_request:
           provider: google
   - expressions:
       # 403 anyone whose authenticated email isn't in the allowed list.
-      # Single account: use  != 'you@gmail.com'  instead of the 'in [...]' form.
-      - "!(actions.ngrok.oauth.identity.email in ['a@gmail.com', 'b@gmail.com'])"
+      # Single account: use  != 'you@example.com'  instead of the 'in [...]' form.
+      - "!(actions.ngrok.oauth.identity.email in ['a@example.com', 'b@example.com'])"
     actions:
       - type: custom-response
         config:

@@ -174,6 +174,9 @@ test('new app has one memory file and setup argument errors fail before Docker',
     assert.equal(result.status, 0, result.stderr);
     assert.equal(await readlink(join(root, 'apps/fresh/CLAUDE.md')), 'AGENTS.md');
     assert.match(await readFile(join(root, 'apps/fresh/AGENTS.md'), 'utf8'), /# fresh/);
+    const ignored = (await readFile(join(root, 'apps/fresh/.gitignore'), 'utf8')).split('\n');
+    for (const entry of ['.env', '.env.*', '!.env.example', 'secrets.yaml', '*.key', '*.pem']) assert(ignored.includes(entry));
+    assert.doesNotMatch(await readFile(join(root, 'apps/fresh/run.sh'), 'utf8'), /^\.\/setup\.sh$/m);
     for (const args of [['--harness'], ['--harness', 'unknown'], ['--harness', 'toString'], ['--bogus']]) {
       const result = spawnSync(process.execPath, ['--import', loader, join(repo, 'cli/src/index.ts'), 'setup', ...args], {encoding:'utf8', env:{...process.env, STRUCTURE_HOME:root}});
       assert.equal(result.status, 1);
