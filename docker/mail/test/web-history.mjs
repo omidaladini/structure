@@ -67,7 +67,9 @@ try{
  await page.reload();await page.waitForSelector('#connection.online');await page.waitForSelector('.message.user');
  for(let i=0;i<30;i++){if(await page.$eval('#older',n=>n.hidden))break;await page.$eval('#older',n=>n.click());await page.waitForFunction(()=>!document.querySelector('#older').disabled);await sleep(80);}
  assert.equal(nativeHistory,2);assert.equal(await page.$$eval('.message.user',n=>n.length),61);
- await page.click('#menu');await page.click('#open-activity');await until(()=>requests.some(r=>r.includes('activity=1')));
+ await page.click('#menu');
+ await page.waitForFunction(()=>document.querySelector('#drawer').getBoundingClientRect().left>=-1);
+ await page.click('#open-activity');await until(()=>requests.some(r=>r.includes('activity=1')));
  assert.deepEqual(errors,[]);
  console.log('PASS paginated web history: bounded startup, automatic scrollback, stable position, native pagination, reconnect retention, lazy output, live arrivals, cached reload, on-demand timeline');
 }finally{

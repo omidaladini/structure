@@ -19,7 +19,7 @@ Codex defaults to `gpt-6-astra`. New app homes receive this setting automaticall
 
 ## Prerequisites
 
-- Linux or macOS with Bash, Git and an interactive terminal. [Docker Desktop on macOS](#docker-desktop-on-macos) is in preview.
+- Linux or [macOS with Docker Desktop](#docker-desktop-on-macos), Bash, Git and an interactive terminal
 - [Node.js](https://nodejs.org/) 22.13 or newer with npm
 - [Docker](https://www.docker.com/) with a running daemon accessible to your user
 - A provider account for each harness you want to use
@@ -39,8 +39,10 @@ Run the following commands from the repository root. Where examples use
 ### Docker Desktop on macOS
 
 Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/)
-for your processor, open it and wait for the engine to start. Use the local
-Docker Desktop context. Keep the checkout, apps and libraries under your home
+for your processor. Open it from a logged-in Mac desktop, complete first-run
+setup and wait for the engine to start. Check that `docker info` shows the
+local Docker Desktop engine before using Structure over SSH.
+Keep the checkout, apps and libraries under your home
 directory, or allow their locations in Docker Desktop’s file sharing settings.
 Run Structure as your normal user. The CLI runs on the Mac and the agents,
 Zellij, PostgreSQL and mailbox run in Linux containers.
@@ -57,9 +59,11 @@ the entrypoint that handles private files on Mac shares. If a cloud Mac reports
 `kern.hv_support: 0` from `sysctl kern.hv_support`, the Docker Desktop engine
 cannot run there. See [Docker’s virtualization check](https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/topics/).
 
-**Preview status.** The command line has been tested on Apple silicon and the
-container runtime on Linux. End-to-end Docker Desktop validation is pending.
-To check a full checkout with Python 3.9+ and Docker Desktop running, use
+**Tested on Apple silicon.** The local workspace checks passed on an Apple M2
+running macOS 27.3 and Docker Desktop 4.103.0 with native ARM64 Alpine and Debian
+images. Intel Macs and live provider integrations remain untested on macOS.
+
+To run the checks from a full checkout with Python 3.9+ and Docker Desktop running, use
 
 ```sh
 ./cli/test/desktop-smoke.sh
@@ -107,9 +111,10 @@ This creates `~/.structure/` and asks for your apps/libs directories. Defaults t
 **3. Sign in:**
 
 Codex and OpenCode can sign in directly in their tabs after `./structure start <app>`.
-Codex opens its native sign-in screen; OpenCode offers `/connect`. Credentials persist,
-so there is no setup/restart cycle for these harnesses. Claude still uses setup;
-the Codex and OpenCode setup commands below are optional:
+Codex opens its native sign-in screen. OpenCode offers `/connect` and needs
+network access to install dependencies on first launch. This can take about a
+minute on Docker Desktop. Both harnesses save credentials between sessions.
+Claude uses setup. The Codex and OpenCode setup commands below are optional.
 
 ```sh
 ./structure setup                     # Claude (default)
@@ -719,31 +724,30 @@ npm test
 npm run test:mcp-mailbox # Offline mailbox integration with the Alpine image
 npm run test:containers  # Requires both built images; uses synthetic credentials
 python3 test/terminal-smoke.py  # Input under real TTY output backpressure; no Docker
+python3 test/lifecycle-smoke.py # Workspace restart, reattachment and data persistence
 python3 test/launcher-smoke.py  # Real-terminal switching and service-lifetime checks
 python3 test/all-smoke.py       # Concurrent Zellij tabs, shortcuts, cleanup; no credentials/network
 ```
 
 The regression suite compares Claude’s direct (`--once`) Docker argv against
 baseline commit `c0d474c` with a fixed clock, allowing the deliberate stdin/TTY
-change for batch commands, mailbox configuration and Mac user mapping. Interactive sessions now use the persistent menu. That commit must be present
-in the local Git history. It also checks harness isolation, setup failures, CLI
+change for batch commands, mailbox configuration and Mac user mapping. Interactive
+sessions now use the persistent menu. That commit must be present in the
+local Git history. It also checks harness isolation, setup failures, CLI
 validation, and the generated memory-file symlink.
-
 
 On macOS, `npm test` skips the file-reader tests that use Linux
 `/proc/self/fd`. The [Desktop check](#docker-desktop-on-macos) runs them inside
-the Linux image. Use Linux for the following mailbox suite, which mounts
-native Linux dependencies from `docker/mail/node_modules`.
+the Linux image.
 
-Run the mailbox suite from the repository root in an isolated container.
-This creates a temporary PostgreSQL cluster and leaves running workspaces alone.
+To run the mailbox suite on either platform, build `structure:latest` with
+`./structure build`, then run this command from the repository root.
 
 ```sh
-docker run --rm --network none --user dev --entrypoint sh \
-  -v "$PWD/docker/mail:/test:ro" -v "$PWD/docker/terminal.mjs:/terminal.mjs:ro" \
-  -w /test structure:latest -ec '
-    initdb -D /tmp/pg -A trust >/dev/null
-    pg_ctl -D /tmp/pg -l /tmp/postgres.log -w start
-    npm test
-  '
+./cli/test/mailbox-smoke.sh
 ```
+
+The test image installs its own Linux dependencies and type-checks the mailbox.
+The tests run offline with a temporary PostgreSQL cluster. A mobile Chromium
+test checks Codex scrollback, reconnects and history caching with synthetic
+conversations. Existing workspaces and host dependencies are left alone.

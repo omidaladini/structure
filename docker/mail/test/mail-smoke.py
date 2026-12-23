@@ -67,7 +67,17 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
    assert next(a for a in agents if a['id']==harness)['pending']==0, 'Model did not acknowledge mail'
    print(harness,'two active-turn fetch/ack rounds passed (success and failed shell)',flush=True)
    return
-  if harness=='opencode':drain(15)
+  if harness=='opencode':
+   # First-run dependencies can take a minute on a single Docker Desktop CPU.
+   # Start timing delivery only once the plugin has a usable session.
+   deadline=time.monotonic()+120
+   while time.monotonic()<deadline:
+    drain(2)
+    agents=json.loads(inside('node','/probe/probe-mail.mjs','list').stdout)
+    if any(a['id']==harness and a['status']=='idle' for a in agents):
+     if cold or inside('test','-s','/tmp/mail-probe-requests.jsonl').returncode==0:break
+   else:
+    raise AssertionError('OpenCode did not finish startup. First launch needs MAIL_PROBE_NETWORK=1 for dependencies.')
   if cold:
    sessions=json.loads(inside('node','-e',"console.log(JSON.stringify(await(await fetch('http://127.0.0.1:4099/session')).json()))").stdout)
    Path('/tmp/mail-probe-'+harness+'.terminal').write_bytes(output)
@@ -105,7 +115,9 @@ SessionStart = [{hooks = [{type = "command", command = "node /probe/probe-hook.m
    model_requests=[json.loads(x) for x in requests.splitlines() if json.loads(x)['url'].split('?')[0].endswith('/messages')]
    first=next(json.loads(r['body']) for r in model_requests if json.loads(r['body']).get('tools'))
    mail_tools=[t for t in first['tools'] if 'structure_mail' in t.get('name','')]
-   assert len(mail_tools)==6 and all(not t.get('defer_loading') for t in mail_tools), 'Mailbox tools must load upfront even with tool search enabled'
+   expected={'register_agent','unregister_agent','list_agents','send_message','get_messages','ack_messages','peek','watch'}
+   assert {t['name'] for t in mail_tools}=={'mcp__structure_mail__'+name for name in expected}, 'Incomplete mailbox tool list'
+   assert all(not t.get('defer_loading') for t in mail_tools), 'Mailbox tools must load upfront even with tool search enabled'
   assert 'PRIVATE_MAIL_BODY_MUST_ONLY_TRAVEL_THROUGH_MCP' not in requests, 'Wake leaked the message body'
   inside('node','/probe/probe-mail.mjs','ack',harness)
   print('acknowledged:',inside('node','/probe/probe-mail.mjs','list').stdout,flush=True)
