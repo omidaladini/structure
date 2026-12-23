@@ -117,11 +117,20 @@ def check(image, home):
             connection.close()
         return link
 
+    # Simulate a pre-existing Claude login with a brand-new project.
+    (home / 'claude').mkdir(mode=0o700)
+    credentials = home / 'claude' / '.credentials.json'
+    credentials.write_text('{"fixture":true}')
+    credentials.chmod(0o600)
     run(cli, 'new', name)
     (app / 'setup.sh').write_text('echo started >> starts.txt\n')
     try:
         attach(name, env)
         info = inspect()
+        target = '/home/dev/.claude/.credentials.json'
+        assert any(m['Destination'] == target for m in info['Mounts'])
+        assert run('docker', 'exec', '--user', 'dev', container, 'cat', target) == credentials.read_text()
+        assert (app / '.claude' / '.credentials.json').read_bytes() == b''
         stage = home / 'runtime' / info['Config']['Labels']['structure.staging']
         assert stage.is_dir() and stage.stat().st_mode & 0o777 == 0o700
         first = web()

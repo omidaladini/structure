@@ -75,10 +75,12 @@ import cp from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {EventEmitter} from 'node:events';
 const mode=process.env.TEST_MODE;
-let exists=mode!=='absent', running=mode!=='stopped';
+const mountFailure=mode.startsWith('mount-');
+let exists=mode!=='absent' && !mountFailure, running=mode!=='stopped', staging;
 cp.execFileSync=(binary,args)=>{
   if(args[0]!=='inspect' || args[1]!=='structure-sample-app' || !exists) throw new Error('No container');
-  return JSON.stringify([{State:{Running:running},Config:{Labels:{'structure.runtime':'web-v1'},Env:['HOST_UID=1000','HOST_GID=1001']}}]);
+  const status=mode==='mount-exited'?'exited':running?'running':'created';
+  return JSON.stringify([{Id:'fresh-id',State:{Running:running,Status:status},Config:{Labels:{'structure.runtime':'web-v1','structure.staging':staging},Env:['HOST_UID=1000','HOST_GID=1001']}}]);
 };
 cp.spawn=(binary,args)=>{
   console.log('ARGV:'+JSON.stringify(args));
@@ -86,6 +88,13 @@ cp.spawn=(binary,args)=>{
   const probe=args[0]==='exec' && !args.includes('-it');
   if(args[0]==='run' || args[0]==='start') {exists=true;running=true;}
   queueMicrotask(()=>{
+    if(mountFailure && (args[0]==='run' || (args[0]==='start' && mode==='mount-repeat'))) {
+      running=false;
+      if(args[0]==='run') staging=mode==='mount-foreign'?'another':args.find(arg=>arg.startsWith('structure.staging=')).split('=')[1];
+      child.stderr.emit('data',mode==='mount-other'?'permission denied':'create mountpoint for /home/dev/.claude/.credentials.json mount: mountpoint "/run/host_virtiofs/Users/test" is outside of rootfs');
+      child.emit('close',125);
+      return;
+    }
     if(probe) {
       child.stdout.emit('data',JSON.stringify(mode==='live'||mode==='attach-fails' ? [
         {name:'container-sample-app-old',directory:'/tmp/structure-all-old',started:100},
@@ -189,4 +198,17 @@ test('workspace bind sources are private, survive temp cleanup and are only crea
       assert.deepEqual(await readdir(runtime), [label]);
     }
   } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('a VirtioFS mount failure retries only the newly created workspace once by ID', async () => {
+  const root = await fixture();
+  try {
+    for (const mode of ['mount-recover','mount-repeat','mount-foreign','mount-exited','mount-other']) {
+      const result = start(root, mode);
+      assert.equal(result.status, mode === 'mount-recover' ? 0 : 1, result.stderr);
+      assert.equal(result.calls.filter(args => args[0] === 'run').length, 1);
+      const retries = result.calls.filter(args => args[0] === 'start');
+      assert.deepEqual(retries, ['mount-recover','mount-repeat'].includes(mode) ? [['start','fresh-id']] : []);
+    }
+  } finally { await rm(root,{recursive:true,force:true}); }
 });

@@ -48,7 +48,16 @@ export async function launchWorkspace(docker: string, name: string, launcher: un
     try {
       const args = await createArgs(staging);
       args.splice(1, 0, '--label', `${stagingLabel}=${id}`);
-      const result = await runDockerCapture(docker, args);
+      let result = await runDockerCapture(docker, args);
+      // Docker Desktop can leave the nested file target in place after a
+      // VirtioFS mount failure. Retry only our newly created container by ID.
+      if (result.exitCode && result.stderr.includes('create mountpoint for') &&
+          result.stderr.includes('/run/host_virtiofs/') && result.stderr.includes('is outside of rootfs')) {
+        const created = inspectWorkspace(docker, name);
+        if (created?.Id && created.State?.Status === 'created' && created.Config?.Labels?.[stagingLabel] === id) {
+          result = await runDockerCapture(docker, ['start', created.Id]);
+        }
+      }
       if (result.exitCode) throw new Error(result.stderr || 'Could not start workspace');
     } catch (error) {
       // A failed docker run can leave a created container that still owns its mounts.

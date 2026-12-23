@@ -1,4 +1,4 @@
-import { readFile, writeFile, access, mkdir, mkdtemp } from 'fs/promises';
+import { readFile, writeFile, access, lstat, mkdir, mkdtemp } from 'fs/promises';
 import { dirname, join } from 'path';
 import { constants } from 'fs';
 import { spawn, execSync, execFileSync } from 'child_process';
@@ -135,10 +135,23 @@ export async function collectLibs(appConfig: StructureConfig, libsDir: string): 
   return libs;
 }
 
-export async function ensureAppDirs(appDir: string, harness?: HarnessDescriptor): Promise<void> {
+export async function ensureAppDirs(appDir: string, harness?: HarnessDescriptor, platform = process.platform): Promise<void> {
   await mkdir(join(appDir, 'db'), { recursive: true });
   for (const dir of harness?.perAppDirs ?? []) {
-    await mkdir(join(appDir, dir), { recursive: true });
+    const folder = join(appDir, dir);
+    await mkdir(folder, { recursive: true });
+    if (platform !== 'darwin' || dir !== '.claude') continue;
+
+    // VirtioFS can fail while Docker creates a file mount inside a directory
+    // mount. Prepare just the empty target here. The login stays in STRUCTURE_HOME.
+    if (!(await lstat(folder)).isDirectory()) throw new Error(`${folder} must be a directory, not a symlink`);
+    const target = join(folder, '.credentials.json');
+    try {
+      await writeFile(target, '', { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (!(await lstat(target)).isFile()) throw new Error(`${target} must be a regular file`);
+    }
   }
 }
 
