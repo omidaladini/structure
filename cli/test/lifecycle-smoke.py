@@ -27,20 +27,27 @@ def attach(name, env):
     output = b''
     try:
         until = time.monotonic() + 90
-        while b'SELECT YOUR HARNESS' not in output:
-            if time.monotonic() >= until or proc.poll() is not None:
-                raise AssertionError('Launcher failed to open: ' + output[-1000:].decode(errors='replace'))
-            if select.select([master], [], [], .2)[0]:
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError:
+        # Keep draining the PTY after selection. On macOS even the rest of the
+        # first frame can fill its output queue and block the Docker client.
+        selected = False
+        while time.monotonic() < until:
+            if not select.select([master], [], [], .2)[0]:
+                if proc.poll() is not None:
                     break
-                if not chunk:
-                    break
-                output += chunk
-        assert b'SELECT YOUR HARNESS' in output, output[-1000:]
-        os.write(master, b'0')
-        assert proc.wait(timeout=20) == 0, 'Detach failed'
+                continue
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+            if not selected and b'SELECT YOUR HARNESS' in output:
+                os.write(master, b'0')
+                selected = True
+                until = time.monotonic() + 20
+        assert selected and b'Detached.' in output, output[-1000:]
+        assert proc.wait(timeout=5) == 0, 'Detach failed'
     finally:
         os.close(master)
         if proc.poll() is None:
@@ -123,7 +130,9 @@ def check(image, home):
         assert inspect()['Id'] == info['Id']
         assert (app / 'starts.txt').read_text() == 'started\n'
         assert list((home / 'runtime').iterdir()) == [stage]
-        run('docker', 'stop', info['Id'])
+        # Match the grace period used by structure stop on shared filesystems.
+        run('docker', 'stop', '--time', '20', info['Id'])
+        assert inspect()['State']['ExitCode'] == 0, 'Workspace did not shut down cleanly'
         shutil.rmtree(tmp)
         tmp.mkdir()
         attach(name, env)

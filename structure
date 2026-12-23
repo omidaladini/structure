@@ -1,3 +1,11 @@
 #!/usr/bin/env bash
+set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$SCRIPT_DIR/cli" && npx tsx src/index.ts "$@"
+cd "$SCRIPT_DIR/cli"
+if [[ ! -f node_modules/tsx/package.json ]]; then
+  echo "Missing CLI dependencies. Run npm ci --prefix cli from the Structure checkout." >&2
+  exit 1
+fi
+# The tsx CLI opens a Unix socket under TMPDIR, which can exceed the macOS
+# path limit. Load TypeScript in this process and preserve the terminal.
+exec node --import tsx src/index.ts "$@"

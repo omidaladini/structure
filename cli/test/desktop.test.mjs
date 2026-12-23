@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {register} from 'tsx/esm/api';
 register();
 const {dockerEnv, hostUserEnv, runDockerCapture} = await import('../src/docker.ts');
@@ -28,4 +32,13 @@ test('project ownership accepts only exact paths or macOS system aliases', () =>
     assert(!matchesProjectRoot(path + 'b', '/private' + path, 'darwin'));
   }
   assert(!matchesProjectRoot('/Users/test/a', '/private/Users/test/a', 'darwin'));
+});
+
+test('the launcher accepts a temporary directory longer than a Unix socket path', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'structure temp ' + 'x'.repeat(104)));
+  t.after(() => rm(temp, {recursive:true, force:true}));
+  const cli = resolve(import.meta.dirname, '../../structure');
+  const result = spawnSync(cli, [], {cwd:temp, env:{...process.env, TMPDIR:temp}, encoding:'utf8', timeout:15000});
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Usage:/);
 });

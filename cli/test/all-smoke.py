@@ -33,19 +33,20 @@ def check_image(image):
             'node', '/usr/local/lib/structure/launcher.mjs'])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
     output = b''
+    def read_terminal(master):
+        try:
+            chunk = os.read(master, 65536)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return b''
+            raise
+        if b'\x1b[6n' in chunk:
+            os.write(master, b'\x1b[1;1R')
+        return chunk
     def drain(timeout=0.1):
         nonlocal output
         if select.select([fd], [], [], timeout)[0]:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    chunk = b''
-                else:
-                    raise
-            if b'\x1b[6n' in chunk:
-                os.write(fd, b'\x1b[1;1R')
-            output += chunk
+            output += read_terminal(fd)
     def expect(text, timeout=30):
         nonlocal output
         end = time.monotonic() + timeout
@@ -177,18 +178,26 @@ def check_image(image):
             try:
                 second = b''
                 deadline = time.monotonic() + 30
-                while b'claude_READY' not in second:
-                    drain(.05)
-                    assert time.monotonic() < deadline and child.poll() is None, second[-800:]
-                    if select.select([master], [], [], .1)[0]:
-                        chunk = os.read(master, 65536)
-                        if b'\x1b[6n' in chunk:
-                            os.write(master, b'\x1b[1;1R')
+                # Service both clients through the final redraw. An unread
+                # terminal can block docker exec before it reports its exit.
+                quitting = False
+                while time.monotonic() < deadline:
+                    ready = select.select([fd, master], [], [], .1)[0]
+                    if fd in ready:
+                        output += read_terminal(fd)
+                    if master in ready:
+                        chunk = read_terminal(master)
+                        if not chunk:
+                            break
                         second += chunk
-                assert f'Reattaching to {app}.'.encode() in second
-                os.write(fd, b'\x19q')
+                    if not quitting and b'claude_READY' in second:
+                        assert f'Reattaching to {app}.'.encode() in second
+                        os.write(fd, b'\x19q')
+                        quitting = True
+                        deadline = time.monotonic() + 15
+                assert quitting, second[-800:]
+                assert child.wait(timeout=5) == 0, second[-800:]
                 expect('SELECT YOUR HARNESS')
-                assert child.wait(timeout=15) == 0
             finally:
                 os.close(master)
                 if child.poll() is None:
