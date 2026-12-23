@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, rm, readdir, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import path from 'node:path';
@@ -157,4 +157,36 @@ test('start retains normal launcher for no session, stopped and new workspaces; 
     assert.match(invalid.stderr,/Invalid app name/);
     assert.deepEqual(invalid.calls,[]);
   } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('workspace bind sources are private, survive temp cleanup and are only created on first launch', async () => {
+  const root = await fixture();
+  try {
+    const runtime = join(root, 'runtime');
+    const invalid = join(root, 'secrets.yaml');
+    await writeFile(invalid, 'telegram:\n  chat_id: incomplete\n');
+    const failed = start(root, 'absent');
+    assert.notEqual(failed.status, 0);
+    assert.deepEqual(await readdir(runtime), []);
+    await rm(invalid);
+    const first = start(root, 'absent');
+    assert.equal(first.status, 0, first.stderr);
+    const args = first.calls.find(call => call[0] === 'run');
+    const label = args.find(arg => arg.startsWith('structure.staging=')).split('=')[1];
+    const directory = join(runtime, label);
+    assert.equal((await stat(directory)).mode & 0o777, 0o700);
+    const mounts = args.filter(arg => arg.includes(':/structure-staging/'));
+    for (const file of ['workspace.yaml', 'package.json', 'mailbox.json']) {
+      const mount = mounts.find(arg => arg.endsWith(':/structure-staging/' + file + ':ro'));
+      const source = mount.split(':')[0];
+      assert.equal(path.dirname(source), directory);
+      assert((await stat(source)).isFile());
+      if (file === 'mailbox.json') assert.equal((await stat(source)).mode & 0o777, 0o600);
+    }
+    for (const mode of ['empty', 'stopped']) {
+      const result = start(root, mode);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(await readdir(runtime), [label]);
+    }
+  } finally { await rm(root, {recursive:true, force:true}); }
 });

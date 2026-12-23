@@ -27,6 +27,7 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 npm run test:containers
 npm run test:mcp-mailbox -- --built-image
+python3 test/lifecycle-smoke.py
 python3 test/launcher-smoke.py
 python3 test/all-smoke.py
 echo 'Local workspace checks passed. Provider sign-ins and tunnels were left untouched.'

@@ -4,6 +4,9 @@ import fcntl
 import json
 import os
 import pty
+from pathlib import Path
+import tempfile
+import sys
 import re
 import select
 import struct
@@ -18,11 +21,12 @@ def check_image(image):
     for name, label in zip(names, ['Claude', 'Codex', 'OpenCode']):
         script = f"echo $$ > /tmp/{name}.pid; pwd > /tmp/{name}.cwd; echo {name}_READY; exec sleep 300"
         entries.append({'name': name, 'label': label, 'command': ['sh', '-c', script]})
-    config = {'app': 'all-test', 'initial': None, 'entries': entries}
-    container = 'structure-all-test-' + str(os.getpid())
+    app = 'all-test-' + str(os.getpid())
+    config = {'app': app, 'initial': None, 'entries': entries}
+    container = 'structure-' + app
     pid, fd = pty.fork()
     if pid == 0:
-        os.execvp('docker', ['docker', 'run', '--rm', '--network', 'none', '--init', '-it', '--name', container,
+        os.execvp('docker', ['docker', 'run', '--rm', '--network', 'none', '--init', '-it', '--name', container, '--label', 'structure.runtime=web-v1',
             *(['-v', os.environ['MAIL_TEST_DIST']+':/usr/local/lib/structure/mail/dist:ro'] if os.environ.get('MAIL_TEST_DIST') else []),
             '-e', 'TERM=xterm-256color', '-e', 'ZELLIJ=0', '-e', 'ZELLIJ_SESSION_NAME=outer-do-not-touch',
             '-e', 'STRUCTURE_LAUNCHER_CONFIG=' + json.dumps(config), image,
@@ -157,14 +161,39 @@ def check_image(image):
         inside('kill -0 "$(cat /tmp/app-service.pid)"')
         assert inside("psql -d postgres -Atc 'select pg_postmaster_start_time()'").stdout == pg_start
         inside('test -z "$(find /tmp -maxdepth 1 -type d -name "structure-all-*")"')
-        # All can be entered again; it never reattaches to an old daemon.
+        # Enter All again, then join the live session from a second host terminal.
         inside('rm /tmp/claude.pid /tmp/codex.pid /tmp/opencode.pid')
         os.write(fd, b'all\n')
         expect('Opening zellij')
         eventually('test -f /tmp/claude.pid && test -f /tmp/codex.pid && test -f /tmp/opencode.pid')
         output = b''
-        os.write(fd, b'\x19q')
-        expect('SELECT YOUR HARNESS')
+        cli = Path(__file__).resolve().parents[2] / 'structure'
+        with tempfile.TemporaryDirectory() as home:
+            master, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
+            child = subprocess.Popen([str(cli), 'start', app], stdin=slave, stdout=slave, stderr=slave,
+                                     env=dict(os.environ, STRUCTURE_HOME=home, TERM='xterm-256color'))
+            os.close(slave)
+            try:
+                second = b''
+                deadline = time.monotonic() + 30
+                while b'claude_READY' not in second:
+                    drain(.05)
+                    assert time.monotonic() < deadline and child.poll() is None, second[-800:]
+                    if select.select([master], [], [], .1)[0]:
+                        chunk = os.read(master, 65536)
+                        if b'\x1b[6n' in chunk:
+                            os.write(master, b'\x1b[1;1R')
+                        second += chunk
+                assert f'Reattaching to {app}.'.encode() in second
+                os.write(fd, b'\x19q')
+                expect('SELECT YOUR HARNESS')
+                assert child.wait(timeout=15) == 0
+            finally:
+                os.close(master)
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
         os.write(fd, b'0')
         expect('Tucking the container in')
         end = time.monotonic() + 20
@@ -176,10 +205,10 @@ def check_image(image):
                 break
         else:
             raise AssertionError('Container did not exit')
-        print(image + ': Codex executable, one-cell margins, single-row tabs, resize, purple rounded frame, three harness tabs plus Mailbox and Observe controls, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, clean quit/re-entry, and surviving app/Postgres passed')
+        print(image + ': Codex executable, one-cell margins, single-row tabs, resize, purple rounded frame, three harness tabs plus Mailbox and Observe controls, mailbox wheel and history scrolling, cwd, mouse and Ctrl+Y switching, held exit, live CLI reattachment, clean quit/re-entry, and surviving app/Postgres passed')
     finally:
         subprocess.run(['docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         os.close(fd)
 
-for image in ['structure:latest', 'structure:debian']:
+for image in sys.argv[1:] or ['structure:latest', 'structure:debian']:
     check_image(image)

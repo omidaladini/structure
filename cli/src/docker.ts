@@ -177,7 +177,7 @@ export interface WorkspaceFiles {
   mailboxConfig?: string;
 }
 
-export async function generateWorkspaceFiles(appName: string, libs: MountedLib[], mailbox?: MailboxConfig): Promise<WorkspaceFiles> {
+export async function generateWorkspaceFiles(appName: string, libs: MountedLib[], mailbox?: MailboxConfig, staging?: string): Promise<WorkspaceFiles> {
   const packages = [
     `apps/${appName}`,
     ...libs.map(l => `libs/${l.name}`)
@@ -194,7 +194,7 @@ export async function generateWorkspaceFiles(appName: string, libs: MountedLib[]
   const yaml =
     `packages:\n${packages.map(p => `  - '${p}'`).join('\n')}\n` +
     `allowBuilds:\n${allowBuilds.map(d => `  ${d}: true`).join('\n')}\n`;
-  const workspaceYaml = join(tmpdir(), `structure-${appName}-workspace.yaml`);
+  const workspaceYaml = join(staging ?? tmpdir(), `structure-${appName}-workspace.yaml`);
   await writeFile(workspaceYaml, yaml);
 
   // Generate root package.json with pnpm config
@@ -202,12 +202,12 @@ export async function generateWorkspaceFiles(appName: string, libs: MountedLib[]
     name: 'structure-workspace',
     private: true,
   };
-  const packageJson = join(tmpdir(), `structure-${appName}-package.json`);
+  const packageJson = join(staging ?? tmpdir(), `structure-${appName}-package.json`);
   await writeFile(packageJson, JSON.stringify(rootPkg, null, 2));
 
   let mailboxConfig: string | undefined;
   if (mailbox) {
-    const directory = await mkdtemp(join(tmpdir(), `structure-${appName}-mailbox-`));
+    const directory = staging ?? await mkdtemp(join(tmpdir(), `structure-${appName}-mailbox-`));
     mailboxConfig = join(directory, 'config.json');
     await writeFile(mailboxConfig, JSON.stringify(mailbox), { mode: 0o600 });
   }

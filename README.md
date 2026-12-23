@@ -45,6 +45,12 @@ directory, or allow their locations in Docker Desktop’s file sharing settings.
 Run Structure as your normal user. The CLI runs on the Mac and the agents,
 Zellij, PostgreSQL and mailbox run in Linux containers.
 
+Persistent workspaces keep their generated configuration in private
+directories under `~/.structure/runtime/`. This includes the mailbox settings
+and any configured Telegram credentials. Use `./structure stop <app>` to
+remove the container and its generated files. Keep those files in place when
+restarting Docker Desktop.
+
 Run `./structure build` on the Mac before launching a workspace. Both images
 use Docker's native architecture by default. Rebuild older images to pick up
 the entrypoint that handles private files on Mac shares. If a cloud Mac reports
@@ -62,7 +68,9 @@ To check a full checkout with Python 3.9+ and Docker Desktop running, use
 This installs CLI dependencies, runs host checks and builds both standard
 image tags. It runs the Linux file-reader tests inside Debian, checks all
 three agent binaries with disposable credentials, verifies project writes,
-tests local mailbox and file access, and exercises the launcher and Zellij.
+tests local mailbox and file access, and attaches a second terminal to live
+Zellij tabs. It checks the private web link and PostgreSQL data after a
+restart, temporary folder cleanup and container recreation.
 Installation and builds need network access. The workspace tests use synthetic
 data and require no provider account or public tunnel.
 
@@ -682,6 +690,7 @@ available tools and history coverage.
 ~/.structure/
   config.yaml          # Apps/libs directories, Docker image name
   secrets.yaml         # Optional Cloudflare, ngrok and Telegram credentials
+  runtime/             # Private bind sources for persistent workspaces
   claude/              # Claude OAuth credentials
   claude.json          # Claude config
   codex/apps/<app>/    # independent login, config, and persistent Codex history

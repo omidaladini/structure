@@ -61,11 +61,14 @@ export async function runHarness(harness: HarnessDescriptor | undefined, name: s
 
   const appConfig = await readStructureConfig(appDir);
   const libs = await collectLibs(appConfig, config.libs_dir);
-  const workspaceFiles = await generateWorkspaceFiles(name, libs, loadMailboxConfig(config));
   await ensureAppDirs(appDir, mountedHarness);
   const hostPort = getPortForApp(name);
   const image = appConfig.image || config.docker_image;
-  const dockerArgs = buildDockerArgs(name, appDir, libs, config.libs_dir, workspaceFiles, hostPort, image, direct ? !isOneShot(harness!, harnessArgs) : true, mountedHarness, !!config.cloudflare);
+  const createArgs = async (staging?: string) => {
+    const files = await generateWorkspaceFiles(name, libs, loadMailboxConfig(config), staging);
+    return buildDockerArgs(name, appDir, libs, config.libs_dir, files, hostPort, image,
+      direct ? !isOneShot(harness!, harnessArgs) : true, mountedHarness, !!config.cloudflare);
+  };
 
   const command = (selected: HarnessDescriptor, args: string[]) => {
     let passthrough = args;
@@ -79,38 +82,44 @@ export async function runHarness(harness: HarnessDescriptor | undefined, name: s
     }
     return [selected.binary, ...selected.autoApproveArgs, ...remoteArgs, ...passthrough];
   };
-  let launcherConfig: unknown;
+  const dockerPath = await findDocker();
   if (direct) {
+    const dockerArgs = await createArgs();
     if (isOneShot(harness!, harnessArgs)) dockerArgs.splice(1, 0, '-i');
     dockerArgs.push(...command(harness!, harnessArgs));
-  } else {
-    await configureWorkspaceAccess(name, config);
-    const entries = candidates.map(h => ({
-      name: h.name, label: h.displayName,
-      command: available.includes(h) ? command(h, []) : null,
-    }));
-    const launcher = {
-      app: name, entries,
-      animation: process.env.STRUCTURE_ANIMATION === 'on' ||
-        (process.env.STRUCTURE_ANIMATION !== 'off' && !process.env.SSH_CONNECTION && !process.env.SSH_TTY),
-      initial: harness && available.includes(harness) ? command(harness, harnessArgs) : null,
-    };
-    launcherConfig = launcher;
-    // Docker's init reaps orphaned descendants of harnesses between switches.
-    dockerArgs.splice(1, 0, '--init', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`);
-    dockerArgs.splice(dockerArgs.indexOf('--rm'), 1);
-    dockerArgs.splice(dockerArgs.indexOf('-it'), 1);
-    dockerArgs.splice(1, 0, '-d', '--label', 'structure.runtime=web-v1', '--restart', 'unless-stopped',
-      '-e', 'STRUCTURE_PERSISTENT=1', '-p', `127.0.0.1:${webPort(name)}:4546`);
-    dockerArgs.push('node', '/usr/local/lib/structure/mail/dist/persistent.mjs');
+    printMountInfo(name, libs, hostPort, false, harness!.displayName);
+    runDocker(dockerPath, dockerArgs);
+    return;
   }
-  printMountInfo(name, libs, hostPort, false, direct ? harness!.displayName : 'harness launcher');
 
-  const dockerPath = await findDocker();
-  if (!direct) {
-    try { await launchWorkspace(dockerPath, dockerArgs, name, launcherConfig); }
-    catch (error) { console.error((error as Error).message); process.exitCode = 1; }
-  } else runDocker(dockerPath, dockerArgs);
+  await configureWorkspaceAccess(name, config);
+  const entries = candidates.map(h => ({
+    name: h.name, label: h.displayName,
+    command: available.includes(h) ? command(h, []) : null,
+  }));
+  const launcher = {
+    app: name, entries,
+    animation: process.env.STRUCTURE_ANIMATION === 'on' ||
+      (process.env.STRUCTURE_ANIMATION !== 'off' && !process.env.SSH_CONNECTION && !process.env.SSH_TTY),
+    initial: harness && available.includes(harness) ? command(harness, harnessArgs) : null,
+  };
+  printMountInfo(name, libs, hostPort, false, 'harness launcher');
+  try {
+    await launchWorkspace(dockerPath, name, launcher, async staging => {
+      const dockerArgs = await createArgs(staging);
+      // Docker's init reaps orphaned descendants of harnesses between switches.
+      dockerArgs.splice(1, 0, '--init', '-e', `STRUCTURE_LAUNCHER_CONFIG=${JSON.stringify(launcher)}`);
+      dockerArgs.splice(dockerArgs.indexOf('--rm'), 1);
+      dockerArgs.splice(dockerArgs.indexOf('-it'), 1);
+      dockerArgs.splice(1, 0, '-d', '--label', 'structure.runtime=web-v1', '--restart', 'unless-stopped',
+        '-e', 'STRUCTURE_PERSISTENT=1', '-p', `127.0.0.1:${webPort(name)}:4546`);
+      dockerArgs.push('node', '/usr/local/lib/structure/mail/dist/persistent.mjs');
+      return dockerArgs;
+    });
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
+  }
 }
 
 // Batch commands retain their exit status and work without an allocated TTY.

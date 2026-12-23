@@ -1,7 +1,20 @@
 import { configureWorkspaceAccess } from '../workspace-access.js';
 import { execFileSync } from 'node:child_process';
 import { findDocker, dockerEnv, getPortForApp, runDocker, runDockerCapture } from '../docker.js';
-import { loadConfig } from '../config.js';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { loadConfig, STRUCTURE_HOME } from '../config.js';
+
+const runtime = join(STRUCTURE_HOME, 'runtime');
+const stagingLabel = 'structure.staging';
+
+async function removeStaging(id: unknown) {
+  // Never interpret container metadata as a path.
+  if (typeof id === 'string' && /^workspace-[A-Za-z0-9]{6}$/.test(id)) {
+    await rm(join(runtime, id), { recursive: true, force: true });
+  }
+}
+
 export const webPort = (app: string) => getPortForApp(app) + 10_000;
 function containerName(name: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) throw new Error('Invalid app name');
@@ -20,15 +33,28 @@ export function workspaceAttachUser(env: string[] = []): string {
   if (!uid || !gid || !/^\d+$/.test(uid) || !/^\d+$/.test(gid)) throw new Error('Invalid workspace host user mapping');
   return `${uid}:${gid}`;
 }
-export async function launchWorkspace(docker: string, args: string[], name: string, launcher: unknown) {
+export async function launchWorkspace(docker: string, name: string, launcher: unknown, createArgs: (staging: string) => Promise<string[]>) {
   const container = containerName(name);
   const existing = inspectWorkspace(docker, name);
   if (existing && existing.Config?.Labels?.['structure.runtime'] !== 'web-v1') {
     throw new Error(`${container} is an existing foreground workspace. Leave its work running; stop it deliberately before launching the new persistent workspace.`);
   }
   if (!existing) {
-    const result = await runDockerCapture(docker, args);
-    if (result.exitCode) throw new Error(result.stderr || 'Could not start workspace');
+    // Docker needs these bind sources on every restart, even after the host
+    // has cleared its temp folder. A reattach must reuse the original files.
+    await mkdir(runtime, { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(runtime, 'workspace-'));
+    const id = basename(staging);
+    try {
+      const args = await createArgs(staging);
+      args.splice(1, 0, '--label', `${stagingLabel}=${id}`);
+      const result = await runDockerCapture(docker, args);
+      if (result.exitCode) throw new Error(result.stderr || 'Could not start workspace');
+    } catch (error) {
+      // A failed docker run can leave a created container that still owns its mounts.
+      if (inspectWorkspace(docker, name)?.Config?.Labels?.[stagingLabel] !== id) await removeStaging(id);
+      throw error;
+    }
   } else if (!existing.State.Running) {
     const result = await runDockerCapture(docker, ['start', container]);
     if (result.exitCode) throw new Error(result.stderr || 'Could not restart workspace');
@@ -45,10 +71,11 @@ export async function stopWorkspace(name: string) {
   const current = inspectWorkspace(docker, name);
   if (!current) throw new Error('Workspace is not running');
   if (current.Config?.Labels?.['structure.runtime'] !== 'web-v1') throw new Error('This is a foreground workspace. Exit its original launcher to stop it.');
-  const stopped = await runDockerCapture(docker, ['stop', '--time', '20', container]);
+  const stopped = await runDockerCapture(docker, ['stop', '--time', '20', current.Id]);
   if (stopped.exitCode) throw new Error(stopped.stderr);
-  const removed = await runDockerCapture(docker, ['rm', container]);
+  const removed = await runDockerCapture(docker, ['rm', current.Id]);
   if (removed.exitCode) throw new Error(removed.stderr);
+  await removeStaging(current.Config.Labels[stagingLabel]);
   console.log(`Stopped ${name}. Project files, database and Codex history are saved.`);
 }
 export async function workspaceWeb(name: string) {
