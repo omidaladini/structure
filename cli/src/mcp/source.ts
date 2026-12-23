@@ -90,6 +90,12 @@ export function projectResult(op:ReadOperation, data:any, args:ReadArgs = {}):un
     }).slice(-100)}))};
 }
 
+// Docker Desktop can report the original system alias instead of the
+// canonical path. Keep ownership checks exact for every other mount.
+export function matchesProjectRoot(source: string, root: string, platform = process.platform) {
+  return source === root || (platform === 'darwin' && /^\/(tmp|var)\//.test(source) && '/private' + source === root);
+}
+
 export class WorkspaceSource {
   constructor(private appsDir:string) {}
   private async docker(args:string[]) {
@@ -102,7 +108,7 @@ export class WorkspaceSource {
     const info=JSON.parse(await this.docker(['inspect',`structure-${name}`]))[0];
     const root=await realpath(join(this.appsDir,name));
     if(!info?.State?.Running || info.Config?.Labels?.['structure.runtime']!=='web-v1' ||
-      !info.Mounts?.some((m:any)=>m.Type==='bind'&&m.Source===root&&m.Destination===`/app/apps/${name}`))throw new Error('Workspace is offline or does not belong to this project');
+      !info.Mounts?.some((m:any)=>m.Type==='bind'&&matchesProjectRoot(m.Source,root)&&m.Destination===`/app/apps/${name}`))throw new Error('Workspace is offline or does not belong to this project');
     return info;
   }
   async live():Promise<string[]> {

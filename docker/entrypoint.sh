@@ -17,13 +17,9 @@ for d in /usr/lib/postgresql/*/bin; do
 done
 
 # --- Privilege / UID remapping (Linux host-permission fix) ---------------------
-# On macOS, Docker Desktop maps container file ownership back to the host user,
-# so files written to bind mounts are owned by the host user automatically.
-# On Linux there is no such mapping: files the container writes land on the host
-# owned by the container user's raw UID/GID. To keep bind-mounted files (app dir,
-# db/, .claude state) owned by the host user, the CLI passes HOST_UID/HOST_GID on
-# Linux and we remap `dev` to match before doing any work. When they are unset
-# (macOS, or API-key runs), we leave `dev` as-is.
+# Match the owner of private bind mounts on Linux and Docker Desktop.
+# On desktop the shared filesystem manages host metadata. Avoid recursively
+# changing the project, credentials and library mounts through that filesystem.
 if [ -n "$HOST_UID" ] && [ -n "$HOST_GID" ]; then
   CUR_UID=$(id -u dev)
   CUR_GID=$(id -g dev)
@@ -48,7 +44,11 @@ if [ -n "$HOST_UID" ] && [ -n "$HOST_GID" ]; then
 
   # usermod/groupmod update dev's own files, but not the bind-mounted dirs or
   # dirs the image created before the remap — re-own them explicitly.
-  chown -R "$HOST_UID:$HOST_GID" /home/dev /var/lib/postgresql /run/postgresql /app 2>/dev/null || true
+  if [ "${STRUCTURE_DOCKER_DESKTOP:-}" = "1" ]; then
+    chown dev:dev /home/dev /var/lib/postgresql /run/postgresql /app
+  else
+    chown -R "$HOST_UID:$HOST_GID" /home/dev /var/lib/postgresql /run/postgresql /app 2>/dev/null || true
+  fi
 fi
 
 # Helper: run a command as dev (dropping from root) when we're currently root.

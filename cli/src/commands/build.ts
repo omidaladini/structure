@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import { findDocker, dockerEnv, checkDocker } from '../docker.js';
+import { findDocker, dockerEnv, checkDocker, checkDesktopEngine } from '../docker.js';
 import { resolveHarnessVersions, type HarnessVersions } from '../harness-versions.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +42,7 @@ function buildImage(dockerPath: string, image: ImageDef, noCache: boolean, versi
 export async function build(noCache: boolean = false): Promise<void> {
   const dockerPath = await findDocker();
   checkDocker(dockerPath);
+  checkDesktopEngine(dockerPath);
 
   console.log('Checking current harness releases on npm…');
   const versions = await resolveHarnessVersions();

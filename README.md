@@ -19,7 +19,7 @@ Codex defaults to `gpt-6-astra`. New app homes receive this setting automaticall
 
 ## Prerequisites
 
-- Linux host with Bash, Git and an interactive terminal. macOS support is unverified.
+- Linux or macOS with Bash, Git and an interactive terminal. [Docker Desktop on macOS](#docker-desktop-on-macos) is in preview.
 - [Node.js](https://nodejs.org/) 22.13 or newer with npm
 - [Docker](https://www.docker.com/) with a running daemon accessible to your user
 - A provider account for each harness you want to use
@@ -35,6 +35,42 @@ npm ci --prefix cli
 
 Run the following commands from the repository root. Where examples use
 `structure` on its own, use `./structure` unless the checkout is on your PATH.
+
+### Docker Desktop on macOS
+
+Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/)
+for your processor, open it and wait for the engine to start. Use the local
+Docker Desktop context. Keep the checkout, apps and libraries under your home
+directory, or allow their locations in Docker Desktop’s file sharing settings.
+Run Structure as your normal user. The CLI runs on the Mac and the agents,
+Zellij, PostgreSQL and mailbox run in Linux containers.
+
+Run `./structure build` on the Mac before launching a workspace. Both images
+use Docker's native architecture by default. Rebuild older images to pick up
+the entrypoint that handles private files on Mac shares. If a cloud Mac reports
+`kern.hv_support: 0` from `sysctl kern.hv_support`, the Docker Desktop engine
+cannot run there. See [Docker’s virtualization check](https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/topics/).
+
+**Preview status.** The command line has been tested on Apple silicon and the
+container runtime on Linux. End-to-end Docker Desktop validation is pending.
+To check a full checkout with Python 3.9+ and Docker Desktop running, use
+
+```sh
+./cli/test/desktop-smoke.sh
+```
+
+This installs CLI dependencies, runs host checks and builds both standard
+image tags. It runs the Linux file-reader tests inside Debian, checks all
+three agent binaries with disposable credentials, verifies project writes,
+tests local mailbox and file access, and exercises the launcher and Zellij.
+Installation and builds need network access. The workspace tests use synthetic
+data and require no provider account or public tunnel.
+
+For a final interactive check, create a disposable app with `./structure new demo`,
+run `./structure start demo`, detach and reattach, then open the private link
+from `./structure web demo`. Verify edits and history after `./structure stop demo`
+and a fresh start. Test provider logins, live agent conversations, Peek and
+Watch notifications, and any external tunnels separately when ready.
 
 ## Setup
 
@@ -680,10 +716,15 @@ python3 test/all-smoke.py       # Concurrent Zellij tabs, shortcuts, cleanup; no
 
 The regression suite compares Claude’s direct (`--once`) Docker argv against
 baseline commit `c0d474c` with a fixed clock, allowing the deliberate stdin/TTY
-change for batch commands. Interactive sessions now use the persistent menu. That commit must be present
+change for batch commands, mailbox configuration and Mac user mapping. Interactive sessions now use the persistent menu. That commit must be present
 in the local Git history. It also checks harness isolation, setup failures, CLI
 validation, and the generated memory-file symlink.
 
+
+On macOS, `npm test` skips the file-reader tests that use Linux
+`/proc/self/fd`. The [Desktop check](#docker-desktop-on-macos) runs them inside
+the Linux image. Use Linux for the following mailbox suite, which mounts
+native Linux dependencies from `docker/mail/node_modules`.
 
 Run the mailbox suite from the repository root in an isolated container.
 This creates a temporary PostgreSQL cluster and leaves running workspaces alone.

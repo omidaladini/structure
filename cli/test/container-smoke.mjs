@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 const repo = fileURLToPath(new URL('../..', import.meta.url));
-const root = await mkdtemp('/tmp/structure-container-smoke-');
+const root = await mkdtemp('/tmp/structure container smoke-');
+process.env.TMPDIR = root;
 process.env.STRUCTURE_HOME = root;
 delete process.env.ANTHROPIC_API_KEY;
 delete process.env.OPENAI_API_KEY;
@@ -22,14 +23,16 @@ for (const image of ['structure:latest', 'structure:debian']) {
     await mkdir(app);
     await writeFile(join(app, '.structure'), '{}');
     await ensureAppDirs(app, harness);
-    const workspace = await generateWorkspaceFiles(name, []);
+    const workspace = await generateWorkspaceFiles(name, [], {developer_name: 'Smoke Test'});
     const args = buildDockerArgs(name, app, [], root, workspace, 0, image, false, harness);
     args.splice(1, 0, '--network', 'none');
     const auth = harness.name === 'claude' ? '/home/dev/.claude/.credentials.json' : harness.name === 'codex' ? '/home/dev/.codex/auth.json' : '/home/dev/.local/share/opencode/auth.json';
     // Real entrypoint, PostgreSQL startup, dev UID remap, CLI parser, and writable
     // shared file. Synthetic values only; no provider request is made.
     const script = `const fs=require('fs'),cp=require('child_process');
-      if (${process.platform === 'linux' ? `process.getuid() !== ${process.getuid()}` : 'process.getuid() === 0'}) throw Error('UID mismatch');
+      if (process.getuid() !== ${process.getuid()} || process.getgid() !== ${process.getgid()}) throw Error('UID/GID mismatch');
+      if (JSON.parse(fs.readFileSync('/structure-staging/mailbox.json')).developer_name !== 'Smoke Test') throw Error('Private config unreadable');
+      fs.writeFileSync('container-output', 'saved');
       cp.execFileSync('${harness.binary}', ${JSON.stringify([...harness.autoApproveArgs,'--version'])}, {stdio:'inherit'});
       ${harness.name === 'codex' ? `cp.execFileSync('codex', ['login','--with-api-key'], {input:'sk-structure-synthetic-test\\n', stdio:['pipe','pipe','pipe']}); if(JSON.parse(fs.readFileSync('${auth}', 'utf8')).OPENAI_API_KEY !== 'sk-structure-synthetic-test') throw Error('login did not update app auth');` : ''}
       ${harness.name === 'codex' ? `
@@ -47,13 +50,12 @@ for (const image of ['structure:latest', 'structure:debian']) {
     const result = spawnSync('docker', [...args, 'node', '-e', script], {encoding:'utf8', timeout:120000});
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /SMOKE_OK/);
+    assert.equal(await readFile(join(app, 'container-output'), 'utf8'), 'saved');
     assert.equal(JSON.parse(await readFile(join(root, harness.sharedDirName, file), 'utf8')).smoke, true);
     if (harness.name === 'codex') assert.match(await readFile(join(root, harness.sharedDirName, 'config.toml'), 'utf8'), /structure-landing/);
     console.log(`${image} ${harness.name}: launch, UID, credential writes and persistent config passed`);
   }
 }
-console.log(`Synthetic smoke artifacts: ${root}`);
-
 
 // Exercise the actual regression with live mounts and no network. A separate
 // app and legacy shared file must stay unchanged through rotation and logout.
@@ -84,10 +86,11 @@ for (const image of ['structure:latest', 'structure:debian']) {
   function inside(script) {
     return docker(['exec', '--user', 'dev', container, 'node', '-e', script]);
   }
+  let started;
   try {
-    docker([...args, 'node', '-e', 'setInterval(() => {}, 1000)']);
+    started = docker([...args, 'node', '-e', 'setInterval(() => {}, 1000)']);
     // Wait for the real entrypoint to finish UID remapping/initialization.
-    docker(['exec', container, 'sh', '-c', 'for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "^node -e setInterval" >/dev/null && exit 0; sleep 1; done; exit 1']);
+    docker(['exec', container, 'sh', '-c', 'for i in $(seq 1 20); do pgrep -f "^node -e setInterval" >/dev/null && exit 0; sleep 1; done; exit 1']);
     const before = await stat(join(home, 'auth.json'));
     await writeFile(join(home, 'auth.next'), '{"version":"host-replaced"}');
     await rename(join(home, 'auth.next'), join(home, 'auth.json'));
@@ -106,9 +109,10 @@ for (const image of ['structure:latest', 'structure:debian']) {
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /already in use/);
   } finally {
-    spawnSync('docker', ['rm', '-f', container], {stdio:'ignore', timeout:30000});
+    if (started) spawnSync('docker', ['rm', '-f', started.trim()], {stdio:'ignore', timeout:30000});
   }
   const mounts = harness.setupMounts().flatMap(m => ['-v', `${m.hostPath}:${m.containerPath}:${m.mode}`]);
   assert.equal(docker(['run', '--rm', '--network', 'none', '--entrypoint', 'node', ...mounts, image, '-e', "process.stdout.write(require('fs').readFileSync('/home/dev/.codex/sessions/fixture.jsonl','utf8'))"]), 'history-marker');
   console.log(`${image}: atomic replacement both ways, isolated login/logout, container ownership, and history after recreation passed`);
 }
+await rm(root, {recursive:true, force:true});

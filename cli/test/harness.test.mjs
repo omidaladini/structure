@@ -103,6 +103,13 @@ test('Claude --once preserves baseline argv apart from batch TTY allocation and 
           assert.deepEqual(JSON.parse(await readFile(mailboxFile, 'utf8')), { developer_name: 'Developer' });
           after.argv.splice(mailboxMount - 1, 2);
           await rm(dirname(mailboxFile), { recursive: true });
+          if (process.platform === 'darwin') {
+            const start = after.argv.indexOf(`HOST_UID=${process.getuid()}`) - 1;
+            assert(start > 0);
+            assert.deepEqual(after.argv.splice(start, 6), [
+              '-e', `HOST_UID=${process.getuid()}`, '-e', `HOST_GID=${process.getgid()}`, '-e', 'STRUCTURE_DOCKER_DESKTOP=1',
+            ]);
+          }
           assert.deepEqual(after.argv, before.argv);
         }
       }

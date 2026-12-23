@@ -1,4 +1,7 @@
-import test from 'node:test';
+import nodeTest from 'node:test';
+// This worker runs inside the workspace and pins paths with /proc/self/fd.
+// On macOS, desktop-smoke.sh runs this suite in the Linux image.
+const test = process.platform === 'linux' ? nodeTest : nodeTest.skip;
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, rename, truncate } from 'node:fs/promises';
 import { join } from 'node:path';

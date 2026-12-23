@@ -1,19 +1,20 @@
 import { readFile, writeFile, access, mkdir, mkdtemp } from 'fs/promises';
 import { dirname, join } from 'path';
-import { spawn, execSync } from 'child_process';
+import { constants } from 'fs';
+import { spawn, execSync, execFileSync } from 'child_process';
 import { homedir, tmpdir } from 'os';
 import type { MailboxConfig } from './config.js';
 import type { HarnessDescriptor } from './harness.js';
 
-// On Linux, return `-e HOST_UID=... -e HOST_GID=...` so the container entrypoint
-// can remap its `dev` user to the invoking host user, keeping bind-mounted files
-// owned by the host. Returns [] on macOS/Windows where Docker maps ownership.
-export function hostUserEnv(): string[] {
-  if (process.platform !== 'linux') return [];
+// Desktop shares can expose the Mac owner's numeric IDs, including on 0700
+// harness homes and 0600 configuration files. Match them without relaxing modes.
+export function hostUserEnv(platform = process.platform): string[] {
+  if (platform !== 'linux' && platform !== 'darwin') return [];
   if (typeof process.getuid !== 'function' || typeof process.getgid !== 'function') return [];
   return [
     '-e', `HOST_UID=${process.getuid()}`,
     '-e', `HOST_GID=${process.getgid()}`,
+    ...(platform === 'darwin' ? ['-e', 'STRUCTURE_DOCKER_DESKTOP=1'] : []),
   ];
 }
 
@@ -44,10 +45,14 @@ export async function findDocker(): Promise<string> {
     join(homedir(), '.docker', 'bin', 'docker'),
     '/usr/local/bin/docker',
     '/opt/homebrew/bin/docker',
+    ...(process.platform === 'darwin' ? [
+      '/Applications/Docker.app/Contents/Resources/bin/docker',
+      join(homedir(), 'Applications/Docker.app/Contents/Resources/bin/docker'),
+    ] : []),
   ];
   for (const candidate of candidates) {
     try {
-      await access(candidate);
+      await access(candidate, constants.X_OK);
       return candidate;
     } catch {}
   }
@@ -67,11 +72,30 @@ export function checkDocker(dockerPath: string): void {
 }
 
 export function dockerEnv(dockerPath: string): NodeJS.ProcessEnv {
+  // A bare command must use the original PATH. Prepending "." could run
+  // an executable from the current project instead of the Docker CLI.
+  if (dockerPath === 'docker') return { ...process.env };
   const dir = dirname(dockerPath);
-  const PATH = process.env.PATH?.includes(dir)
-    ? process.env.PATH
-    : `${dir}:${process.env.PATH}`;
-  return { ...process.env, PATH };
+  const paths = (process.env.PATH ?? '').split(':').filter(Boolean);
+  if (!paths.includes(dir)) paths.unshift(dir);
+  return { ...process.env, PATH: paths.join(':') };
+}
+
+export function checkDesktopEngine(dockerPath: string): void {
+  if (process.platform !== 'darwin') return;
+  try {
+    execFileSync(dockerPath, ['info', '--format', '{{.ServerVersion}}'], {
+      env: dockerEnv(dockerPath), stdio: 'ignore', timeout: 10000,
+    });
+  } catch {
+    let unsupported = false;
+    try {
+      unsupported = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.hv_support'], {encoding:'utf8'}).trim() === '0';
+    } catch { /* Fall back to the general Desktop instructions. */ }
+    throw new Error(unsupported
+      ? 'Docker Desktop cannot start here. This Mac lacks hardware virtualization (kern.hv_support=0). Use a Mac with virtualization enabled.'
+      : 'Cannot reach Docker Desktop. Open Docker Desktop, wait for the engine to start and check your Docker context with docker info.');
+  }
 }
 
 export async function readStructureConfig(appDir: string): Promise<StructureConfig> {
@@ -217,9 +241,6 @@ export function buildDockerArgs(
     '-p', `${loopbackOnly ? '127.0.0.1:' : ''}${hostPort}:3000`,
   );
 
-  // On Linux, tell the container to remap its `dev` user to the host UID/GID so
-  // files written to bind mounts (app dir, db/, .claude) stay owned by the host
-  // user. macOS Docker Desktop maps ownership automatically, so we skip it there.
   args.push(...hostUserEnv());
 
   args.push('-e', `HOST_PORT=${hostPort}`, '-e', `STRUCTURE_MAIL_APP=${appName}`);
@@ -290,9 +311,8 @@ export function printMountInfo(appName: string, libs: MountedLib[], hostPort: nu
 
 export function isContainerRunning(dockerPath: string, name: string): boolean {
   try {
-    const result = execSync(
-      `"${dockerPath}" inspect -f '{{.State.Running}}' ${name} 2>/dev/null`,
-      { env: dockerEnv(dockerPath), encoding: 'utf-8' }
+    const result = execFileSync(dockerPath, ['inspect', '-f', '{{.State.Running}}', name],
+      { env: dockerEnv(dockerPath), encoding: 'utf-8', stdio: ['ignore','pipe','ignore'] }
     );
     return result.trim() === 'true';
   } catch {
@@ -300,8 +320,13 @@ export function isContainerRunning(dockerPath: string, name: string): boolean {
   }
 }
 
+function dockerError(error: NodeJS.ErrnoException): string {
+  return error.code === 'ENOENT' ? 'Docker CLI missing. Install Docker Desktop and enable its CLI tools.' : error.message;
+}
+
 export function runDocker(dockerPath: string, args: string[]): void {
   const docker = spawn(dockerPath, args, { stdio: 'inherit', env: dockerEnv(dockerPath) });
+  docker.on('error', error => console.error(dockerError(error)));
   docker.on('close', (code) => process.exit(code ?? 0));
 }
 
@@ -311,6 +336,7 @@ export async function runDockerCapture(
 ): Promise<DockerResult> {
   return new Promise((resolve) => {
     const docker = spawn(dockerPath, args, { stdio: 'pipe', env: dockerEnv(dockerPath) });
+    docker.on('error', error => resolve({ stdout: '', stderr: dockerError(error) + '\n', exitCode: 1 }));
     let stdout = '';
     let stderr = '';
 

@@ -24,12 +24,13 @@ const cli = (...args) => execFileSync(process.execPath,['--import','tsx','src/in
 let container;
 try {
   await mkdir(path);
+  await writeFile(join(path, 'example.txt'), 'Workspace file fixture');
   await writeFile(join(home,'config.yaml'), 'apps_dir: '+home+'\nlibs_dir: '+home+'\n');
   await writeMcpConfig(join(home,'tunnel','mcp.json'), {
     version:1,domain:'app.example.com',accountId:'test',teamName:'test',projects:{[name]:project},
   });
   container=docker('run','--rm','-d','--network','none','--user','dev','--name','structure-'+name,
-    '--label','structure.runtime=web-v1','-v',path+':/app/apps/'+name+':ro','-v',dist+':'+base+':ro',
+    '--label','structure.runtime=web-v1','-v',path+':/app/apps/'+name+':ro',...(process.argv.includes('--built-image') ? [] : ['-v', dist+':'+base+':ro']),
     '--entrypoint','sh','structure:latest','-ec',`
       initdb -D /var/lib/postgresql/data -A trust >/dev/null
       pg_ctl -D /var/lib/postgresql/data -l /tmp/postgres.log -w start
@@ -43,6 +44,7 @@ try {
   assert.match(cli('collaborator'),/collaborator/);
   assert.equal(await readMode(join(home,'tunnel'),project),'collaborator');
   const source=new WorkspaceSource(home);
+  assert.equal((await source.read(name, 'read_file', {path:'example.txt'})).lines[0].text, 'Workspace file fixture');
   const mail=(op,args={})=>source.mail(name,op,args);
   assert((await mail('list_agents')).some(a=>a.id==='chatgpt'&&a.status==='on-demand'));
   const input={recipient:'chatgpt',body:'Round trip 📨',idempotency_key:'one'};

@@ -140,7 +140,8 @@ switch (command) {
   }
   case 'build':
     const noCache = process.argv.slice(3).includes('--no-cache');
-    await build(noCache);
+    try { await build(noCache); }
+    catch (error) { console.error(`Error: ${(error as Error).message}`); process.exitCode = 1; }
     break;
   case 'exec':
     const execCmd = process.argv[4];
